@@ -19,6 +19,7 @@ def chat_protocol(kv: dict) -> str | None:
 
 class Dialect:
     name = ""
+    allow_late_system = False              # the template accepts system turns after the opening message
     uses_template_source = True             # template() reads the supplied Jinja source
     stop_texts: tuple[str, ...] = ()        # texts that end the model's turn
     reasoning_close = ""                    # closes thinking the model left open, or that repeats one token
