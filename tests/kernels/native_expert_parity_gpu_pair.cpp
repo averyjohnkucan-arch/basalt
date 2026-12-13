@@ -449,7 +449,13 @@ std::vector<uint8_t> synthetic_blob(const cpu::NativeFmt& f, int seed) {
     };
     fill(blob.data(), f.up_off, f.gu_type, FF, H, f.gu_row, (uint16_t) 0x2C00);
     fill(blob.data() + f.up_off, f.down_off - f.up_off, f.gu_type, FF, H, f.gu_row, (uint16_t) 0x2A00);
-    fill(blob.data() + f.down_off, f.bytes - f.down_off, f.d_type, H, f.n_ffk, f.d_row, (uint16_t) 0x2800);
+    fill(blob.data() + f.down_off, f.bytes - f.tail - f.down_off, f.d_type, H, f.n_ffk, f.d_row, (uint16_t) 0x2800);
+    if (f.gu_type == GGML_TYPE_NVFP4 || f.d_type == GGML_TYPE_NVFP4) {
+        // The NVFP4 scale is 1 for this reference. Q8_0 must ignore the corresponding tail entries.
+        const float gu = f.gu_type == GGML_TYPE_NVFP4 ? 1.f : 2.f;
+        const float scales[4] = {gu, gu, f.d_type == GGML_TYPE_NVFP4 ? 1.f : 3.f, 0.f};
+        std::memcpy(blob.data() + f.bytes - f.tail, scales, sizeof(scales));
+    }
     return blob;
 }
 
