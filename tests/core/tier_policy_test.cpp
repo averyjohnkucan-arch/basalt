@@ -95,6 +95,11 @@ int main() {
                 prev = b;
             }
         }
+    // A cached file gives the CPU the file misses and the GPU every complete pinned miss, even a lone one.
+    for (int p = 0; p <= 6; ++p)
+        for (int f = 0; f <= 6 - p; ++f)
+            for (float share : {kBusShareMin, kBusShareInit, kBusShareMax})
+                CHECK(adaptive_bus_count(p, f, share, true) == p);
     CHECK(adaptive_bus_count(0, 5, kBusShareMax) == 0);   // no pinned miss: no bus fetch
     CHECK(adaptive_bus_count(1, 0, kBusShareMin) == 0);   // single miss stays on the CPU (matches bus_count)
     CHECK(adaptive_bus_count(6, 0, kBusShareMin) == 1);   // small-K T=1 window (e.g. deepseek41 K=6) still probes the bus at the floor
