@@ -299,6 +299,8 @@ class Qwen4Shards(Tmp):
     def test_qwen4_gguf_tokenizer_and_vision(self):
         first = self.dir / "part-00001-of-00002.gguf"
         first.touch()
+        second = self.dir / "part-00002-of-00002.gguf"
+        second.touch()
         projector = self.dir / "projector.gguf"
         projector.touch()
         meta = {"general.architecture": "qwen4exp", "qwen4exp.embedding_length": 2048,
@@ -312,6 +314,16 @@ class Qwen4Shards(Tmp):
             self.assertEqual(json.loads(cfg["tokenizer"]["vocab.json"]), {"a": 0, "b": 1})
             self.assertEqual(cfg["args"].count("--mmproj"), 1)
             self.assertEqual(cfg["vision"]["mode"], "dynamic")
+            self.assertEqual(cfg["log"], modelfile.model_config(spec, self.engine_bin)["log"])
+            second.write_bytes(b"new embeddings")
+            changed = modelfile.model_config(spec, self.engine_bin)
+            self.assertNotEqual(cfg["log"], changed["log"])
+            projector.write_bytes(b"new projector")
+            self.assertNotEqual(changed["log"], modelfile.model_config(spec, self.engine_bin)["log"])
+            second.unlink()
+            with self.assertRaises(FileNotFoundError):
+                modelfile.model_config(spec, self.engine_bin)
+            second.touch()
             projector.unlink()
             with self.assertRaisesRegex(ValueError, "mmproj"):
                 modelfile.model_config(spec, self.engine_bin)
