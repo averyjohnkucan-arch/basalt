@@ -192,6 +192,8 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     const int NT = (int) c_.targets.size();
     std::vector<uint8_t> host((size_t) section.bytes);
     if (!read_range_at(section, 0, host.data(), section.bytes, err)) return false;
+    // External drafts start at byte zero. Embedded sections follow the pack header and can hold repacked tensors.
+    if (section.offset == 0 && !dflash2_external_index(host.data(), section.bytes, *tens, err)) return false;
     bool ok = true;
     // a tensor's place in the section; `type` its stored type (BF16 when the record names none)
     auto find_as = [&](const std::string& name, int64_t elems, uint64_t& off, std::string& type) {
