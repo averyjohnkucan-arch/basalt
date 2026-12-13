@@ -257,7 +257,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     if (tu->vec_dot_type != tg->vec_dot_type || n_embd % ggml_blck_size((ggml_type) up_type) ||
         (up_type != gu_type && (gu_type == GGML_TYPE_NVFP4 || up_type == GGML_TYPE_NVFP4 || gu_type == GGML_TYPE_Q2_0 ||
                                up_type == GGML_TYPE_Q2_0))) {
-        // NVFP4's scale tail and the Q2_0 kernels' own activations are whole-layer
+        // NVFP4 and Q2_0 gate and up matrices must use the same type.
         err = "native experts: gate type " + std::to_string(gu_type) + " and up type " + std::to_string(up_type) +
               " cannot share one layer";
         return false;
@@ -303,14 +303,11 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     f.up_off = f.gu_row * (size_t) n_ff;
     f.down_off = f.up_off + f.up_row * (size_t) n_ff;
     f.bytes = f.down_off + f.d_row * (size_t) n_embd;
-    // NVFP4 keeps its per-expert FP32 scales in a tail after down, so they move with the blob through every tier.
-    const bool scaled = gu_type == GGML_TYPE_NVFP4 || d_type == GGML_TYPE_NVFP4;
-    if (scaled && (up_type != gu_type || (gu_type != GGML_TYPE_NVFP4 && gu_type != GGML_TYPE_Q8_0) ||
-                   (d_type != GGML_TYPE_NVFP4 && d_type != GGML_TYPE_Q8_0))) {
+    if (!native_scales_supported(gu_type, up_type, d_type)) {
         err = "native experts: NVFP4 projections can share an expert with Q8_0 only";
         return false;
     }
-    f.tail = scaled ? kNvfp4Tail : 0;
+    f.tail = native_scale_bytes(gu_type, d_type);
     f.bytes += f.tail;
     f.act_bytes = ggml_row_size(tg->vec_dot_type, n_embd);
     f.h_bytes = ggml_row_size(td->vec_dot_type, n_ffk);

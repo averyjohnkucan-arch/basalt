@@ -270,8 +270,7 @@ void native_expert_act_rows(const cpu::NativeFmt& f, const float* x, int64_t row
 }
 
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type) noexcept {
-    if ((gu_type == 40 || d_type == 40 || up_type == 40) &&
-        ((up_type >= 0 && up_type != gu_type) || (gu_type != 40 && gu_type != 8) || (d_type != 40 && d_type != 8))) return false;
+    if (!cpu::native_scales_supported(gu_type, up_type, d_type)) return false;
     const int qg = gu_qk(gu_type), qd = d_qk(d_type);
     bool mix = up_type < 0 || up_type == gu_type;
     switch (gu_type * 100 + up_type) {
@@ -306,8 +305,7 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
     L.d_row = iq_row_bytes(d_type, down_k(d_type, n_ff));
     L.up_off = (size_t) n_ff * L.gu_row;
     L.down_off = L.up_off + (size_t) n_ff * L.up_row;
-    L.bytes = L.down_off + (size_t) n_embd * L.d_row +
-              ((gu_type == 40 || d_type == 40) ? kNvfp4Tail : 0);
+    L.bytes = L.down_off + (size_t) n_embd * L.d_row + cpu::native_scale_bytes(gu_type, d_type);
     return L;
 }
 
