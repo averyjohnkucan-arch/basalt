@@ -191,9 +191,16 @@ if(BUILD_TESTING)
   endif()
   # native expert pairs on synthetic ggml-quantized weights at 2560/640: GPU and CPU experts against the float
   # reference, GPU dequantizers against to_float.
-  foreach(_pair nvfp4/q8_0 q8_0/nvfp4 q4_K/q5_1 q4_K/q8_0 q5_K/q8_0 q6_K/q8_0 q8_0/q8_0 q4_K/q5_0 q5_0/q8_0 q2_K/q8_0 q3_K/q8_0)
+  foreach(_pair q4_K/q5_1 q4_K/q8_0 q5_K/q8_0 q6_K/q8_0 q8_0/q8_0 q4_K/q5_0 q5_0/q8_0 q2_K/q8_0 q3_K/q8_0)
     string(REPLACE "/" "_" _name "${_pair}")
     basalt_gpu_test(NAME native_expert_parity_${_name} COMMAND native_expert_parity --synthetic ${_pair})
+    set_tests_properties(native_expert_parity_${_name} PROPERTIES TIMEOUT 120)
+  endforeach()
+  # Check both scale-tail layouts at the two expert geometries, including the streamed down dispatch.
+  foreach(_pair nvfp4/q8_0 q8_0/nvfp4)
+    string(REPLACE "/" "_" _name "${_pair}")
+    basalt_gpu_test(NAME native_expert_parity_${_name} COMMAND native_expert_parity --synthetic
+                    ${_pair}@2560:640 ${_pair}@2304:1152)
     set_tests_properties(native_expert_parity_${_name} PROPERTIES TIMEOUT 120)
   endforeach()
   # GLM-5.3-Flash's own expert geometry: IQ1_S gate/up and IQ3_XXS down at 4096x2048 with the SwiGLU clamp 10.
