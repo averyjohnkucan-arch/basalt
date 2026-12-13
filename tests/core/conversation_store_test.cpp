@@ -44,6 +44,17 @@ int main() {
         const auto a = dir + "-table-a", b = dir + "-table-b";
         std::ofstream(a, std::ios::binary) << "first";
         std::ofstream(b, std::ios::binary) << "first";
+        using basalt::core::conversation_store_sources;
+        const auto shards = conversation_store_sources({a, b}, {});
+        const auto vision = conversation_store_sources({a}, b);
+        CHECK(!shards.empty() && !vision.empty() && vision != shards);
+        CHECK(shards != conversation_store_sources({b, a}, {}));
+        CHECK(vision != conversation_store_sources({a}, {}));
+        std::ofstream(b, std::ios::binary) << "other";
+        CHECK(shards != conversation_store_sources({a, b}, {}));
+        CHECK(vision != conversation_store_sources({a}, b));
+        CHECK(conversation_store_sources({a, b}, b + ".missing").empty());
+        CHECK(conversation_store_sources({a, b + ".missing"}, {}).empty());
         const auto initial = basalt::core::conversation_store_input(a);
         CHECK(!initial.empty());
         CHECK(initial == basalt::core::conversation_store_input(a));

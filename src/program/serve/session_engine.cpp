@@ -31,9 +31,15 @@ int SessionRuntime::init_before_input() {
         std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
         if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
         bool inputs_identified = true;
+        if (model_file.raw_gguf()) {
+            // The first shard alone cannot identify a prompt embedding table in a later shard.
+            const auto sources = core::conversation_store_sources(o.native_shards, o.raw_projector);
+            inputs_identified = !sources.empty();
+            text += " direct-gguf" + sources;
+        }
         if (!o.external_engram_gguf.empty()) {
             const auto table = core::conversation_store_input(o.external_engram_gguf);
-            inputs_identified = !table.empty();
+            inputs_identified &= !table.empty();
             text += " external-engram " + table;
         }
         const auto& cv = o.control_vector;
@@ -50,7 +56,7 @@ int SessionRuntime::init_before_input() {
             o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
         std::string de;
         disk.set_row_cells(session().disk_row_cells());
-        if (!inputs_identified) {
+        if (!inputs_identified || identity == 0) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: could not identify an external input");
         } else if (o.prompt_cache <= 0) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: --prompt-cache 0");
