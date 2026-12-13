@@ -261,8 +261,8 @@ qwen-vision-resident.flag = {models = ["qwen4exp"]}
 qwen-vision-resident.help = "Keep the vision weights in device memory"
 qwen-vision-resident.doc = {type = "switch", default = "off", text = "Qwen4-35B-A3B. Keep the vision weights in device memory."}
 qwen-gpu-index.flag = {models = ["qwen4exp"]}
-qwen-gpu-index.help = "Keep the pooled KV index on the GPU for a split K8V4 cache"
-qwen-gpu-index.doc = {type = "switch", default = "off", text = "Qwen4-35B-A3B. Keep the pooled KV index on the GPU for a split K8V4 cache."}
+qwen-gpu-index.help = "Keep the pooled KV index on the GPU for a split 1M K8V4 cache"
+qwen-gpu-index.doc = {type = "switch", default = "off", text = "Qwen4-35B-A3B. Keep the pooled KV index on the GPU with preallocated K8V4, 1048576 cells and 50 or 80 percent GPU KV."}
 qwen-kv-gpu-percent.flag = {value = "N", type = "int", default = 100, models = ["qwen4exp"]}
 qwen-kv-gpu-percent.help = "Set the GPU share of preallocated KV"
 qwen-kv-gpu-percent.doc = {type = "50, 80 or 100", default = "100", text = "Qwen4-35B-A3B. Set the GPU share of preallocated KV."}
@@ -282,8 +282,8 @@ mmproj.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
 mmproj.help = "Read the projector for a GGUF model"
 mmproj.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Read the projector for a GGUF model."}
 qwen4-writer-edit.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
-qwen4-writer-edit.help = "Enable the rank-two writer projection from the checkpoint basis"
-qwen4-writer-edit.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Enable the rank-two writer projection from the checkpoint basis."}
+qwen4-writer-edit.help = "Load the rank-two writer basis for --serve requests with cvec=1"
+qwen4-writer-edit.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Load the rank-two writer basis for single-slot serving. A request selects the edit with `cvec=1`. The default is off."}
 deepseek-engram-gguf.flag = {value = "FILE", type = "string", models = ["deepseek41"]}
 deepseek-engram-gguf.help = "read the Engram table from an external GGUF with matching layers, type and number of rows"
 deepseek-engram-gguf.doc = {type = "file", default = "in the pack", text = "DeepSeek V4.1. Read the Engram table from a matching external GGUF."}

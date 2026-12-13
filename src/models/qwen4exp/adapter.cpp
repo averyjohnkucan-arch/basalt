@@ -91,6 +91,13 @@ public:
         core::ModelFile file;
         std::string err;
         if (o.model.empty() || !file.open(o.model, err)) return 0;
+        // A direct trunk carries neither section. The runtime resolves its external
+        // drafter before choosing the same default window as an embedded draft.
+        const auto& opt = static_cast<const Options&>(o);
+        if ((!opt.external_draft.empty() && !opt.external_draft_index.empty() &&
+             (opt.drafter.empty() || opt.drafter == "dflash2")) ||
+            (file.raw_gguf() && !opt.mtp_pack.empty() && opt.drafter == "mtp"))
+            return 8;
         core::ModelSources srcs;
         core::model_sources(file, srcs);
         return !srcs.dflash2.empty() || (!srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty()) ? 8 : 0;

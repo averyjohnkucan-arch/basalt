@@ -279,6 +279,31 @@ int main() {
         k::cvec_set_enabled(true);
     }
 
+    // Even with the turn switch off, the graph must produce bo before the writer edit.
+    // Exercise both column directions and check that the adjacent layers can still fuse.
+    {
+        constexpr int width = 2048, first = 8, last = 33;
+        std::vector<float> basis(2 * width * 40, 0.0f), strength(40, 0.0f);
+        for (int l = first; l <= last; ++l) {
+            strength[l] = 1.0f;
+            basis[2 * l * width] = 1.0f;
+            basis[2 * (l + 1) * width - 1] = 1.0f;
+        }
+        if (!k::cvec_upload(basis, strength, 2, first, last, width, 4, err)) return 2;
+        std::vector<float> expected(width, 1.0f);
+        float* bo = dalloc<float>(width);
+        up(bo, expected);
+        for (int on : {0, 1}) {
+            k::cvec_set_enabled(on);
+            check(!k::cvec().writer_layer(7) && k::cvec().writer_layer(first) &&
+                  k::cvec().writer_layer(last) && !k::cvec().writer_layer(34), "writer layers are fixed at capture");
+            k::cvec_project_writer(bo, first, 1, nullptr);
+            if (on) expected.front() = expected.back() = 0;
+            check(down(bo, width) == expected, "both writer projection columns honor the turn switch");
+        }
+        ck(cudaFree(bo), "release writer buffer");
+    }
+
     // Full-width residuals use a session-local switch. Exercise the last vector element and both switch values
     // against the opposite global state, in single and multi-token launches.
     {

@@ -254,7 +254,9 @@ int sessions(Context& context) {
     // (a dense model has no expert cache to give the unbacked cells' VRAM to: its K/V is backed whole)
     if (o.control_vector.mode == 2 && o.batch > 1) return fatal_start_error("The per-turn writer edit requires a single execution slot");
     const int64_t host_qsa = (100 - o.qwen_kv_gpu_percent) * g.n_qsa_layers() / 100;
-    const bool gpu_index = o.qwen_gpu_index && host_qsa && o.kv == "k8v4" && o.max_context == 1048576;
+    if (o.qwen_gpu_index && (!host_qsa || o.kv != "k8v4" || o.max_context != 1048576))
+        return fatal_start_error("--qwen-gpu-index requires preallocated 1M K8V4 KV with a 50 or 80 percent GPU share");
+    const bool gpu_index = o.qwen_gpu_index;
     if (o.qwen_kv_gpu_percent != 100 && (!o.preallocate_kv || g.n_qsa_layers() != 10 || g.n_layers != 40))
         return fatal_start_error("Physical mixed KV requires the Qwen4-35B trunk and --preallocate-kv");
     if (o.preallocate_kv && (o.kv_resident || o.batch > 1 || multi_gpu || o.vram_elastic)) {

@@ -8,6 +8,38 @@
 
 namespace basalt::models::qwen4exp {
 
+// One-copy packs move the mix matrices out of mtp/dense and place them with the
+// target's FP8 planes. A raw target has no such planes to lend the draft model.
+inline bool companion_mix_present(const std::string& index, uint64_t bytes, std::string& err) {
+    std::map<std::string, std::pair<int, int>> required;
+    for (const char* prefix : {"attn_hyper_connection.", "mlp_hyper_connection.", "hyper_connection_mixer."}) {
+        required[std::string(prefix) + "input_mix_weight_down.weight"] = {256, 8192};
+        required[std::string(prefix) + "input_mix_weight_up.weight"] = {8192, 256};
+    }
+    std::istringstream lines(index);
+    std::string line;
+    while (std::getline(lines, line)) {
+        std::istringstream row(line);
+        std::string name, kind;
+        if (!(row >> name)) continue;
+        const auto expected = required.find(name);
+        if (expected == required.end()) continue;
+        int rows, columns;
+        uint64_t offset, size;
+        if (!(row >> kind >> rows >> columns >> offset >> size) || kind != "bf16" ||
+            std::pair{rows, columns} != expected->second || offset > bytes || size > bytes - offset ||
+            size != (uint64_t) rows * columns * sizeof(uint16_t)) {
+            err = "Incompatible companion MTP mix matrix: " + name;
+            return false;
+        }
+        required.erase(expected);
+    }
+    if (required.empty()) return true;
+    err = "Companion MTP lacks " + required.begin()->first +
+          ". Use a Qwen4 pack with all six BF16 mix matrices in mtp/dense";
+    return false;
+}
+
 // Borrow only the native MTP sections. The target keeps its own output head, vocabulary and every target weight.
 inline bool qwen_companion_mtp(const std::string& path, core::ModelSources& out, std::string& err) {
     core::ModelFile file;
@@ -37,7 +69,9 @@ inline bool qwen_companion_mtp(const std::string& path, core::ModelSources& out,
         err = "The companion pack lacks its native MTP sections";
         return false;
     }
-    return true;
+    std::vector<uint8_t> index;
+    if (!core::read_range(out.mtp_dense_index, index, err)) return false;
+    return companion_mix_present(std::string(index.begin(), index.end()), out.mtp_dense.bytes, err);
 }
 
 // Prepare read-only byte ranges for the original Q8_K_XL GGUFs. No model data is written.

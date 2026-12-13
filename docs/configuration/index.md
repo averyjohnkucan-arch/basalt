@@ -163,14 +163,14 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `vram-segment-mib` | engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |
 | `preallocate-kv` | engine | switch | off | Qwen4-35B-A3B. Back one full context at startup. |
 | `qwen-vision-resident` | engine | switch | off | Qwen4-35B-A3B. Keep the vision weights in device memory. |
-| `qwen-gpu-index` | engine | switch | off | Qwen4-35B-A3B. Keep the pooled KV index on the GPU for a split K8V4 cache. |
+| `qwen-gpu-index` | engine | switch | off | Qwen4-35B-A3B. Keep the pooled KV index on the GPU with preallocated K8V4, 1048576 cells and 50 or 80 percent GPU KV. |
 | `qwen-kv-gpu-percent` | engine | 50, 80 or 100 | 100 | Qwen4-35B-A3B. Set the GPU share of preallocated KV. |
 | `qwen-mtp-pack` | engine | file | off | Qwen4-35B-A3B. Read MTP sections from a companion model pack. |
 | `qwen-mtp-vocab` | engine | file | off | Qwen4-35B-A3B. Use the text vocabulary for MTP without an embedded subset. |
 | `draft-safetensors` | engine | file | off | Qwen4-35B-A3B. Read the DFlash2 weights from a safetensors file. |
 | `draft-tensor-index` | engine | file | off | Qwen4-35B-A3B. Use this tensor index for the external DFlash2 weights. |
 | `mmproj` | engine | file | off | Qwen4-35B-A3B. Read the projector for a GGUF model. |
-| `qwen4-writer-edit` | engine | file | off | Qwen4-35B-A3B. Enable the rank-two writer projection from the checkpoint basis. |
+| `qwen4-writer-edit` | engine | file | off | Qwen4-35B-A3B. Load the rank-two writer basis for single-slot serving. A request selects the edit with `cvec=1`. The default is off. |
 | `deepseek-engram-gguf` | engine | file | in the pack | DeepSeek V4.1. Read the Engram table from a matching external GGUF. |
 | `ple-io` | engine | `direct`, `ram` | `direct` | Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it. |
 | `ple-row-cache` | engine | rows | 1048576 (`0` = off) | Qwen4-35B-A3B. Bounded cache of fetched n-gram rows, 90 bytes each. |

@@ -54,6 +54,9 @@ bool gguf_operand(int layer, const std::string& role, int kind, const void* raw,
     layers[layer].push_back({raw, b.p, n, kind});
     return true;
 }
+bool gguf_can_read_ahead(int64_t layer) {
+    return layers.find((int) layer) == layers.end();
+}
 void gguf_prepare_operands(int64_t layer, void* stream) {
     const auto it = layers.find(layer);
     if (it == layers.end())

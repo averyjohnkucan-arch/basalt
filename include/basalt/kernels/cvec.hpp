@@ -33,6 +33,9 @@ struct Cvec {
     /// Layer l's FFN write is followed by the vector (with a real direction there).  Decided at load time, never
     /// per request: it changes where the residual write happens, so the graphs depend on it.
     bool covers(int64_t l) const { return mode != 2 && loaded() && l >= first && l <= last && l < (int64_t) steered.size() && steered[(size_t) l]; }
+    // Graph capture must materialize the current writer output before projecting it,
+    // including when the request currently has the device switch turned off.
+    bool writer_layer(int64_t l) const { return mode == 2 && loaded() && l >= first && l <= last; }
     std::vector<bool> steered;    ///< host copy of s_l != 0
 };
 

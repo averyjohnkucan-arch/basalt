@@ -34,6 +34,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::ModelSources srcs;
     basalt::core::ModelFile model_file;
     bool dense_pack = false;   // no routed experts: none of the expert tiers, cache, pool or peers exist
+    std::string trunk_profile;
     bool a3b_pack = false;     // Qwen4-35B-A3B's shape: its own default VRAM reserve
     {
         std::string merr;
@@ -42,11 +43,17 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         }
         basalt::core::model_sources(model_file, srcs);
         // the source tensors (embedding, PLE table, native projections, head) are served through the GGUF view of the file
+        if (o.control_vector.mode == 2 && !o.serve)
+            return fatal_start_error("--qwen4-writer-edit requires --serve and a per-request cvec=1");
         if (model_file.raw_gguf()) {
-            try { o.native_shards=gguf_split_paths(o.model); }
+            // The per-role BF16 conversion scratch belongs to one device. A layer split
+            // skips weights on the first device, and a peer may run a split prompt too.
+            if (o.gpus.mode != basalt::program::GpuMode::One)
+                return fatal_start_error("Direct Qwen4 GGUF requires a single GPU");
+            try { o.native_shards = gguf_split_paths(o.model); }
             catch (const std::exception& e) { return fatal_start_error(e.what()); }
-            if (!native_q8_sources(o.native_shards,srcs,merr)) return fatal_start_error(merr);
-            if (!o.raw_projector.empty()) srcs.vision=basalt::core::FileRange(o.raw_projector);
+            if (!native_q8_sources(o.native_shards, srcs, merr)) return fatal_start_error(merr);
+            if (!o.raw_projector.empty()) srcs.vision = basalt::core::FileRange(o.raw_projector);
             // Raw expert planes are read into the normal anonymous CPU expert arena unchanged.
             if (!o.shared_expert_arena.empty())
                 return fatal_start_error("Direct Q8 requires the in-memory expert arena");
@@ -66,6 +73,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             } catch (const std::exception& e) {
                 return fatal_start_error(o.model + ": " + e.what());
             }
+            // The original GGUF block count includes the separate MTP block. The
+            // validated virtual trunk excludes it, as does the expert ranking table.
+            if (model_file.raw_gguf())
+                trunk_profile = "qwen4exp-" + std::to_string(gm.n_layers) + "x" + std::to_string(gm.n_expert);
             dense_pack = gm.dense();
             a3b_pack = shape_of(gm) == kA3bShape;
             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
@@ -150,7 +161,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 return fatal_start_error("--expert-profile " + o.expert_profile + ": no such file, or it is empty");
             }
         } else {
-            const std::string key = cli::profile_key(model_file.meta());
+            const std::string key = trunk_profile.empty() ? cli::profile_key(model_file.meta()) : trunk_profile;
             const std::string miss = basalt::core::missing_shipped_profile(basalt::platform::install_root() + "/data/profiles", cli::shipped_profiles(key));
             if (!miss.empty()) return fatal_start_error(miss);
             const std::string prof = basalt::platform::install_root() + "/data/profiles/" + key + ".prof";
