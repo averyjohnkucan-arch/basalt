@@ -123,13 +123,18 @@ int weights(Context& context) {
         return fatal_start_error(err);
     }
     if (!srcs.expert_planes.empty()) {
-        for (const auto& [name,w] : wt.all()) {
-            const int kind=(int)w.kind;
-            if (kind!=6 && kind!=7) continue;
-            int layer=-1; std::string role=name;
-            if(name.starts_with("blk.")) { layer=std::stoi(name.substr(4)); role=name.substr(name.find('.',4)+1); }
-            const void* compute=nullptr;
-            if(!basalt::kernels::gguf_operand(layer,role,kind,w.data,w.elements,compute,err) || !wt.bind_compute_operand(name,compute))
+        for (const auto& [name, w] : wt.all()) {
+            const int kind = (int) w.kind;
+            if (kind != kernels::kGgufQ8Operand && kind != kernels::kGgufRouterOperand) continue;
+            int layer = -1;
+            std::string role = name;
+            if (name.starts_with("blk.")) {
+                layer = std::stoi(name.substr(4));
+                role = name.substr(name.find('.', 4) + 1);
+            }
+            const void* compute = nullptr;
+            if (!kernels::gguf_operand(layer, role, kind, w.data, w.elements, compute, err) ||
+                !wt.bind_compute_operand(name, compute))
                 return fatal_start_error(err);
         }
     }

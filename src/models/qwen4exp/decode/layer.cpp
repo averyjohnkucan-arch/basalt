@@ -1,5 +1,4 @@
 // src/models/qwen4exp/decode/layer.cpp - the QSA layer's state: KV layout and pools, prompt layout, cell copy, attention pools.
-#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "layer_internal.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"

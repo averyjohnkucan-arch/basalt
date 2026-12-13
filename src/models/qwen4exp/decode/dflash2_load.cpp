@@ -225,9 +225,14 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         sel_rows_ = b ? (int64_t) (b->u64() / 2 / (uint64_t) c_.rank) : 0;
     }
     const uint64_t table_bytes = (uint64_t) sel_rows_ * c_.rank * 2;
-    // The original Qwen4 DFlash2 has BF16 weights. Its tuned load rounds projection rows
-    // through Q8_0 to NVFP4, retaining the smaller fc and convolutions as Q8 planes.
-    const bool round_qwen = qwen_preallocated && N == 2048 && g.n_layers == 40 && section.bytes == 790326352;
+    // The original Qwen4 DFlash2 stores BF16 projection rows. Identify them by their
+    // declared types, independent of the section's padding and tensor order. Already
+    // packed Q8/NVFP4 projections stay on the ordinary byte-for-byte loading path.
+    const bool round_qwen = qwen_preallocated && N == 2048 && g.n_layers == 40 &&
+                            std::all_of(tens->members.begin(), tens->members.end(), [](const auto& entry) {
+                                const Json* type = entry.second.get("type");
+                                return type == nullptr || (type->is_string() && type->s == "BF16");
+                            });
     uint64_t weight_bytes = 0;
     auto weight = [&](size_t bytes) {
         void* p = dev(bytes, ok);
@@ -318,6 +323,8 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
                 m.w = copy_bf16(host.data() + off, bytes);
                 return m;
             }
+            // Match the packed drafter: round via Q8_0, keep the narrow convolutions
+            // and fc as Q8 planes, and convert the other projections to NVFP4.
             const bool small = name == "fc.weight" || name.ends_with("_conv.kernel_projection.weight");
             m.fmt = small ? wg::Format::Q8 : wg::Format::Nvfp4;
             if (K % 32 != 0 || (!small && !kernels::nvfp4p::fits(rows, K))) {

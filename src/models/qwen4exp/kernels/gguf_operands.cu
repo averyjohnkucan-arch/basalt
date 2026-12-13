@@ -24,7 +24,7 @@ __global__ void read_operand(Input a) {
     if (i >= a.n)
         return;
     float f;
-    if (a.kind == 6) {
+    if (a.kind == kGgufQ8Operand) {
         const auto* b = (const uint8_t*)a.raw + (i / 32) * 34;
         const uint16_t bits = (uint16_t)b[0] | ((uint16_t)b[1] << 8);
         f = __half2float(__ushort_as_half(bits)) * (float)((const int8_t*)(b + 2))[i % 32];
@@ -35,7 +35,7 @@ __global__ void read_operand(Input a) {
 } // namespace
 bool gguf_operand(int layer, const std::string& role, int kind, const void* raw, int64_t n, const void*& compute,
                   std::string& err) {
-    if (!raw || n <= 0 || (kind != 6 && kind != 7)) {
+    if (!raw || n <= 0 || (kind != kGgufQ8Operand && kind != kGgufRouterOperand)) {
         err = "invalid GGUF multiply operand";
         return false;
     }

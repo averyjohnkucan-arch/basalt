@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/model_file.hpp"
 #include <array>
@@ -150,10 +151,10 @@ inline bool native_q8_sources(const std::vector<std::string>& paths, core::Model
                     // BF16 operator ABI must dispatch according to each operand's actual GGUF type.
                     const bool router =
                         v.name.ends_with("ffn_gate_inp.weight") || v.name.ends_with("ffn_gate_inp_shexp.weight");
-                    const int kind = v.type == 0    ? (router ? 7 : 2)
+                    const int kind = v.type == 0    ? (router ? kernels::kGgufRouterOperand : 2)
                                      : v.type == 1  ? 5
                                      : v.type == 30 ? 4
-                                     : v.type == 8  ? 6
+                                     : v.type == 8  ? kernels::kGgufQ8Operand
                                                     : -1;
                     if (kind < 0)
                         throw std::runtime_error("unsupported GGUF operand: " + v.name);

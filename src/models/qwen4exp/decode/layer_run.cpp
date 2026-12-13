@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/layer_run.cpp - the QSA layer, the doorbell, a token's embedding and head, the block layers and stage timing.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "layer_internal.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -343,6 +344,7 @@ bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockB
 
 bool lm_head(const WeightTable& tables, const ModelGeometry& g, const BlockBuffers& bb,
              float* logits, void* stream, std::string& err) {
+    basalt::kernels::gguf_prepare_operands(-1, stream);
     const WeightRef* wo = tables.find("output.weight");
     if (!wo) { err = "output.weight is missing"; return false; }
     basalt::kernels::SForm form;
@@ -474,7 +476,10 @@ float* R = bb.R;
     const bool run3 = stage_prefix > 0 ? (stage_prefix >= 4) : (half == 0 || half == 2);
     const bool run4 = stage_prefix > 0 ? (stage_prefix >= 5) : (half == 0 || half == 2);        // `half == 2` skips the mixer entirely; a `half` of 1 or 0 runs it.
     if (run0) {
-st_begin(layer, 0, stream);
+        // The scalar path shares the same per-role BF16 scratch as speculative verification.
+        // Rebuild it once per layer on this stream before either half consumes it.
+        basalt::kernels::gguf_prepare_operands(layer, stream);
+        st_begin(layer, 0, stream);
     if (fused) {
         basalt::kernels::FusedGrArgs fa;
         fa.R = R; fa.R_out = R; fa.apply = pending_ffn; fa.bo_prev = bb.block_out; fa.inj_prev = bb.inject2;
@@ -489,6 +494,7 @@ st_begin(layer, 0, stream);
     if (run1) {
     st_begin(layer, 1, stream);    if (qsa) {        if (!qsa_layer(tables, g, layer, pos, pos_base, qst, qb, bb.mixed, bb.block_out, stream, err,                            bb.dump))            return false;    } else {        if (!gdn_layer(tables, g, layer, gb, bb.mixed, bb.block_out, stream, err)) return false;    }    st_end(layer, 1, stream);    dump_half(bb, g, layer, bb.block_out, 0, g.n_embd, stream);        }
     if (run2) {
+        basalt::kernels::cvec_project_writer(bb.block_out, layer, 1, stream);
     st_begin(layer, 2, stream);    if (!fused) gr_write(R, bb.block_out, bb.inject, gs, R, stream);    st_end(layer, 2, stream);
 // ---- half 2, UP TO AND INCLUDING THE ROUTER.  `gr_read` leaves the normed activation in `bb.mixed` and
 // the per-stream injection in `bb.inject`, and BOTH must survive until `block_layer_post` runs - which is
@@ -554,6 +560,7 @@ st_begin(layer, 5, stream);
     if (g_shared_early ? !moe_combine_parts(g, layer, k, mb, parts, bb.block_out, stream, err)
                        : !moe_finish(tables, g, layer, k, mb, bb.mixed, parts, bb.block_out, stream, err)) return false;
     st_end(layer, 5, stream);    dump_half(bb, g, layer, bb.block_out, (uint64_t) g.n_embd, g.n_embd, stream);    dump_half(bb, g, layer, bb.inject, (uint64_t) 2 * g.n_embd + g.hc, g.hc, stream);    st_begin(layer, 6, stream);
+    basalt::kernels::cvec_project_writer(bb.block_out, layer, 1, stream);
     const bool steer = basalt::kernels::cvec().covers(layer);   // --control-vector-scaled: after this write
     try {
         if (!(g_fused_gr && basalt::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr))) {

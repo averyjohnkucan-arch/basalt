@@ -474,10 +474,14 @@ const WeightRef* WeightTable::find(const std::string& name) const {
     return it == table_.end() ? nullptr : &it->second;
 }
 
-bool WeightTable::bind_compute_operand(const std::string& name,const void* compute) {
-    auto it=table_.find(name); if (it==table_.end() || !compute) return false;
-    auto& w=it->second; w.data=compute; w.kind=WeightKind::Bf16InF32;
-    w.bytes=2*(uint64_t)w.elements; return true;
+bool WeightTable::bind_compute_operand(const std::string& name, const void* compute) {
+    auto it = table_.find(name);
+    if (it == table_.end() || compute == nullptr) return false;
+    auto& w = it->second;
+    w.data = compute;
+    w.kind = WeightKind::Bf16InF32;
+    w.bytes = sizeof(uint16_t) * (uint64_t) w.elements;
+    return true;
 }
 
 bool WeightTable::rebind(const std::string& name, const void* data) {
