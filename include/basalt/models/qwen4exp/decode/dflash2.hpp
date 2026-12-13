@@ -106,7 +106,7 @@ public:
     uint64_t bind_bytes(const NativeHead& head, int64_t n_vocab) const;
     /// A request's prompt: its latest tokens the list lacks take context rows (with a draft vocabulary).
     void note_prompt(const int32_t* ids, int64_t n);
-    bool on() const { return w_ != nullptr; }
+    bool on() const { return loaded_; }
     const Dflash2Config& config() const { return c_; }
     int drafts() const { return c_.block - 1; }
 
@@ -202,6 +202,7 @@ private:
     Dflash2Config c_;
     int64_t n_embd_ = 0, n_vocab_ = 0, cap_ = 0;
     std::vector<void*> allocs_;
+    bool loaded_ = false;   // Rounded projections use separate allocations instead of a contiguous section.
     uint8_t* w_ = nullptr;   // the section's bytes on the device
     Mat fc_, sel_h_;
     const uint16_t *pred_ = nullptr, *succ_ = nullptr;   // the selector's codebooks on the device, or their listed rows
