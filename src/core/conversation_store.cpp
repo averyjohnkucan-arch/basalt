@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -473,6 +474,14 @@ ConversationsToStore conversation_cache_to_store(ConversationCache& cache, Conve
         r.admitted = admitted();
     }
     return r;
+}
+
+std::string conversation_store_input(const std::string& path, float scale) {
+    const auto version = platform::file_version(path);
+    if (version.empty()) return {};
+    // Reuse the model's sampling scheme, plus file identity and change time for writes between samples.
+    return std::to_string(path.size()) + ":" + path + " " + std::to_string(std::bit_cast<uint32_t>(scale)) +
+           " " + version + " " + std::to_string(conversation_store_hash_file(path, 1));
 }
 
 uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed) {

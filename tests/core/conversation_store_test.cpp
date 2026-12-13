@@ -13,6 +13,7 @@
 // that could not be allocated is allocated again by the next read, and the conversation stays. A write asked from
 // within a write on the same thread is refused instead of waiting for itself.
 #include "conversation_store_fixture.hpp"
+#include <fstream>
 
 using namespace conversation_store_test;
 
@@ -39,6 +40,21 @@ void operator delete(void* p, std::size_t) noexcept { release(p); }
 int main() {
     const std::string dir = basalt::platform::temp_dir() + "/basalt-store-test-" +
                             std::to_string((long long) basalt::platform::process_id());
+    {
+        const auto a = dir + "-table-a", b = dir + "-table-b";
+        std::ofstream(a, std::ios::binary) << "first";
+        std::ofstream(b, std::ios::binary) << "first";
+        const auto initial = basalt::core::conversation_store_input(a);
+        CHECK(!initial.empty());
+        CHECK(initial == basalt::core::conversation_store_input(a));
+        CHECK(initial != basalt::core::conversation_store_input(b));
+        CHECK(basalt::core::conversation_store_input(a, 1e-7f) != basalt::core::conversation_store_input(a, 2e-7f));
+        std::ofstream(a, std::ios::binary) << "other";
+        CHECK(initial != basalt::core::conversation_store_input(a));
+        CHECK(basalt::platform::remove_file(a));
+        CHECK(basalt::platform::remove_file(b));
+        CHECK(basalt::core::conversation_store_input(a).empty());
+    }
     std::vector<int32_t> ids(10000);
     for (size_t i = 0; i < ids.size(); ++i) ids[i] = (int32_t) (i * 7 + 3);
     const SavedConversation src = [&] {   // its live end far past the last checkpoint

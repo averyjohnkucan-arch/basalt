@@ -30,19 +30,29 @@ int SessionRuntime::init_before_input() {
         const auto t0 = Clock::now();
         std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
         if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
+        bool inputs_identified = true;
+        if (!o.external_engram_gguf.empty()) {
+            const auto table = core::conversation_store_input(o.external_engram_gguf);
+            inputs_identified = !table.empty();
+            text += " external-engram " + table;
+        }
         const auto& cv = o.control_vector;
         if (!cv.files.empty()) {
             text += " cvec " + std::to_string(cv.first) + " " + std::to_string(cv.last) + " " +
                     std::to_string(cv.mode) + " " + std::to_string(cv.single);
-            for (const auto& [path, scale] : cv.files)
-                text += " " + path + " " + std::to_string(scale) + " " +
-                        std::to_string(basalt::core::conversation_store_hash_file(path, 1));
+            for (const auto& [path, scale] : cv.files) {
+                const auto input = core::conversation_store_input(path, scale);
+                inputs_identified &= !input.empty();
+                text += " " + input;
+            }
         }
         const uint64_t identity = basalt::core::conversation_store_hash_file(
             o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
         std::string de;
         disk.set_row_cells(session().disk_row_cells());
-        if (o.prompt_cache <= 0) {
+        if (!inputs_identified) {
+            basalt::log::warn("basalt serve", "conversation cache on disk off: could not identify an external input");
+        } else if (o.prompt_cache <= 0) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: --prompt-cache 0");
         } else if (!disk.open(o.conversation_cache_dir, identity, (uint64_t) o.conversation_cache_disk_mib << 20, de)) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: %s", de.c_str());
