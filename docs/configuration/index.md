@@ -257,7 +257,8 @@ Diagnostic flags: [diagnostics](diagnostics.md).
 ## Control vectors
 
 A GGUF control vector added to the residual stream. The server's `sampling.experimental_speed_projection` switches it for
-its requests: `false` runs them as the stock model, bit for bit. One engine has one switch, which every running slot shares.
+its requests: `false` runs them as the stock model, bit for bit. DeepSeek keeps this setting per session.
+Flash-Next shares one setting across the running slots of an engine.
 A split or a peer's prompt stage keeps it on every card: each stage applies the vector to the steered layers it reads.
 
 <!-- flag rows: server engine -->
