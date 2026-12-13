@@ -111,6 +111,7 @@ bool hc8_lookup(const void* w, const int8_t** q, const uint16_t** s, size_t* byt
 size_t hc8_bytes();
 /// The bf16 matrices are dropped from VRAM: the 8-bit copies are all there is.
 bool hc8_only();
+void hc8_set_prepacked(bool enabled);
 /// Quantize the bf16 matrix staged at w (the caller frees it afterwards) and register the copy under the copy's own
 /// address, which stands for the matrix from then on: every reader resolves it with hc8_view.  nullptr: no VRAM.
 const void* hc8_adopt(const uint16_t* w, int rows, int cols);

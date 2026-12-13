@@ -1,4 +1,5 @@
 #include "basalt/kernels/fp8_gemm.hpp"
+#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -36,6 +37,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
     core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
     if (owner.on_layer && LB == 0 && owner.next_ == nullptr) owner.on_layer(l, g.n_layers, T, p0);
     core::progress_at("reading the prompt (batched): layer", l, p0);   // a stall names layer and chunk
+    basalt::kernels::gguf_prepare_operands(l,m.cs);
     const core::LayerView v(*m.wt, l);
     if (l == std::max<int64_t>(LB, 1)) {   // the PLE rows, read from layer 1 on
         if (!ple_land()) return false;
@@ -136,6 +138,16 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             if (!qsa(v)) return false;
         } else {
             if (!moe(l, v)) return false;
+        }
+        const auto& cv = basalt::kernels::cvec();
+        if (cv.mode == 2 && l >= cv.first && l <= cv.last && basalt::kernels::cvec_enabled()) {
+            // The fused MoE writer ordinarily produces bo inside the next read. The rank-two
+            // edit acts before injection, so materialize the BF16 rows first on edited turns.
+            if (m.comb.Dm != nullptr) {
+                moe_combine16(m.comb.Dm, m.comb.slot, m.comb.w, m.comb.shared, m.comb.sg, m.bo, T, m.comb.k, m.cs);
+                m.comb = HcCombine{};
+            }
+            basalt::kernels::cvec_project_writer_bf16(m.bo, l, T, m.cs);
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R
         // in between (not the stage's last half, not before the PLE block of layer 1, not under a control vector)

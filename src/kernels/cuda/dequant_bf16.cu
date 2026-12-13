@@ -243,7 +243,12 @@ const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
 
 }  // namespace
 
+__global__ void dense_bf16_operand(const uint16_t* input,uint16_t* output,int64_t count) {
+    int64_t i=(int64_t)blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<count) output[i]=__half_as_ushort(__float2half_rn(__uint_as_float((uint32_t)input[i]<<16)));
+}
 bool dequant_bf16_supported(int ggml_type) noexcept {
+    if(ggml_type==30) return true;
     int a, b;
     return geometry(ggml_type, a, b);
 }
@@ -260,6 +265,11 @@ void dequant_bf16(int ggml_type, const void* blocks, int64_t row0, int64_t rows,
 
 void dequant_f16(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, uint16_t* out,
                  void* stream) {
+    if (ggml_type==30) {
+        const int64_t size=rows*cols;
+        dense_bf16_operand<<<(unsigned)((size+255)/256),256,0,(cudaStream_t)stream>>>((const uint16_t*)blocks+row0*cols,out,size);
+        return;
+    }
     if (iq_only(ggml_type)) {
         iq_dequant_f16(ggml_type, (const uint8_t*) blocks + (size_t) row0 * iq_row_bytes(ggml_type, cols), rows * cols,
                        out, stream);

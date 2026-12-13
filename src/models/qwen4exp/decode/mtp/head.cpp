@@ -43,17 +43,16 @@ uint64_t MtpDrafter::bind_bytes(uint64_t head_row_bytes, int head_type, int64_t 
         return screen_ ? bytes : bytes + basalt::kernels::q80_screen_bytes((int) g_->n_embd, n_vocab) +
                                      basalt::kernels::q80_screen_scratch_bytes(n_vocab);
     if (dhead_ == nullptr && !rows_mapped_) {
-        if (!draft_vocab_.empty() && draft_vocab_.exists()) {
-            const long size = (long) draft_vocab_.size();
+        if (!draft_ids_.empty()) {
+            const long size = (long) (draft_ids_.size() * sizeof(int32_t));
             if (size >= 4 && size % 4 == 0) {
                 const uint64_t xr = (uint64_t) kDraftCtxRows;
                 // a Q6_K head reads the main head's rows; others copy them
                 if (!draft_rows_mapped(head_type, g_->n_embd)) bytes += (uint64_t) (size / 4 + xr) * head_row_bytes;
                 if (q4) bytes += (uint64_t) (size / 4 + xr) * q4_row_bytes(g_->n_embd);
                 bytes += (uint64_t) size + xr * 8;
-                std::vector<uint8_t> raw;   // the 2-bit copy of the leading rows (the base rows and the context rows)
-                if (read_file(draft_vocab_, raw) && raw.size() == (size_t) size) {
-                    const int32_t* ids = (const int32_t*) raw.data();
+                {
+                    const int32_t* ids = draft_ids_.data();
                     int64_t n_base = size / 4;
                     for (int64_t i = 1; i < size / 4; ++i)
                         if (ids[i] < ids[i - 1]) { n_base = i; break; }
@@ -111,6 +110,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     const WeightRef* wo = wt.find("output.weight");
     if (!wo) { err = "mtp: output.weight is missing"; return false; }
     n_vocab_ = wo->ne1;
+    if (external_qwen_vocab_ && n_vocab_ != 248320) { err = "mtp: Qwen4 vocabulary size mismatch"; return false; }
     if (head == nullptr || !head->loaded()) { err = "mtp: the draft layer needs the native head"; return false; }
     if (head_logits_ == nullptr &&
         cudaMalloc((void**) &head_logits_, (size_t) max_t_ * (size_t) n_vocab_ * sizeof(float)) != cudaSuccess) {
@@ -146,10 +146,9 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     }
     // the draft head's token subset, when the model file carries one
     if (dhead_ == nullptr && !rows_mapped_ && !(q4 && q4_mode() == 2) && !screened) {
-        std::vector<uint8_t> raw;
-        if (read_file(draft_vocab_, raw) && raw.size() >= 4 && raw.size() % 4 == 0) {
-            const int64_t n_raw = (int64_t) (raw.size() / 4);
-            const int32_t* ids = (const int32_t*) raw.data();
+        if (!draft_ids_.empty()) {
+            const int64_t n_raw = (int64_t) draft_ids_.size();
+            const int32_t* ids = draft_ids_.data();
             for (int64_t i = 0; i < n_raw; ++i)
                 if (ids[i] < 0 || ids[i] >= n_vocab_) {
                     err = "mtp: the draft vocabulary holds a token id outside the vocabulary";

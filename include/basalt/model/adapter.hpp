@@ -300,6 +300,7 @@ public:
     virtual Result set_logit_bias(const float* bias) { (void) bias; return {Status::NotImplemented, "this model takes no logit bias"}; }
     /// The control vector the engine loaded (`--control-vector-scaled`): the requests from here run with it (`on`) or
     /// as the stock model. Called between requests, before the prompt is read; a model without one ignores it.
+    virtual bool writer_edit_default() const { return true; }
     virtual void set_control_vector(bool on) { (void) on; }
     /// Whether a slot's request may carry a logit bias beside other slots' windows (each slot's own bias applies to its windows).
     virtual bool slot_logit_bias() const { return false; }
@@ -569,6 +570,8 @@ public:
     virtual ~ModelAdapter() = default;
     /// Architecture name: the pack `meta.arch` and the GGUF `general.architecture`.
     virtual const char* arch() const = 0;
+    /// Direct GGUF input is optional. Most model adapters need a Basalt pack.
+    virtual bool accepts_raw_gguf() const { return false; }
     /// Refuses a file that is not this model; empty string when it is.
     virtual std::string validate(const GgufFile& meta) const = 0;
     /// Geometry from the file's metadata.

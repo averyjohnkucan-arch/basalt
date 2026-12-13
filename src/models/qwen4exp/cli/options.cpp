@@ -29,7 +29,7 @@ std::vector<std::string> shipped_profiles(const std::string& key) {
     return {key + ".prof"};
 }
 
-std::optional<int> resolve_model_options(Options& o, bool multi_gpu) {
+std::optional<int> resolve_model_options(Options& o, bool multi_gpu, bool direct_gguf) {
     // Built-in defaults for what is given nowhere: the fastest settings that need no knowledge of the machine.
     // Speculation needs the pack's drafter; prompt chunks are sized from what the expert cache can lend; the experts
     // the GPU does not hold go to page-locked RAM when they fit (a plain file mapping when not); the adaptive tier
@@ -40,7 +40,7 @@ std::optional<int> resolve_model_options(Options& o, bool multi_gpu) {
         o.prefill_auto_max = 65536;
         o.prefill_chunk = o.prefill_auto_max;
     }
-    if (!o.mmap_experts && !o.resident_cpu_experts && o.shared_expert_arena.empty() && !o.expert_profile.empty()) {
+    if (!o.mmap_experts && !o.resident_cpu_experts && o.shared_expert_arena.empty() && !o.expert_profile.empty() && !direct_gguf) {
         o.mmap_experts = o.resident_cpu_experts = o.resident_pin = o.resident_soft = true;
         o.resident_headroom = 0;
     }

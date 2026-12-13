@@ -86,7 +86,7 @@ public:
     /// (the others' on their first use, `rings_for`); `vocab`: the draft vocabulary (int32 ids), empty for none;
     /// `window_rows`: the most rows a verify window writes to lane 0's taps.
     bool load(const FileRange& section, const FileRange& vocab, const Json& meta, const ModelGeometry& g, int sessions,
-              int window_rows, std::string& err);
+              int window_rows, std::string& err, bool qwen_preallocated = false);
     /// One session's ring set, in bytes as it is allocated (one allocation).
     uint64_t ring_set_bytes() const;
     /// Session `sess` holds its ring set.

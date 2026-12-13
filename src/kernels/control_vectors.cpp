@@ -4,7 +4,10 @@
 #include "basalt/log.hpp"
 
 
+#include "basalt/core/model_file.hpp"
 #include <algorithm>
+#include <cstring>
+#include <fstream>
 #include <cmath>
 #include <cstdlib>
 #include <vector>
@@ -16,6 +19,52 @@ namespace basalt::model {
 // direction and its norm as the scale), into the tables `cvec_upload` takes.  `summary` is what INFO reports.
 bool load_control_vectors(const ControlVectorOptions& o, int64_t L, int64_t N, int64_t streams,
                           const char* model_hint, bool strict, std::string& summary, std::string& err) {
+    if (o.mode == 2) {
+        if (N != 2048 || L != 40 || o.files.size() != 1) { err = "Qwen4-35B writer-edit geometry mismatch"; return false; }
+        const auto& path = o.files[0].first;
+        uint64_t bytes = 0;
+        std::vector<uint8_t> file;
+        if (!basalt::platform::file_size(path, bytes) || bytes != 1297912 ||
+            !basalt::core::read_range(basalt::core::FileRange(path), file, err)) {
+            err = "Expected the published Qwen4 rank-2 edit.safetensors"; return false;
+        }
+        uint64_t header_len = 0; std::memcpy(&header_len, file.data(), 8);
+        if (header_len > file.size()-8) { err = "Invalid safetensors header"; return false; }
+        basalt::core::Json header;
+        if (!basalt::core::parse_json((const char*)file.data()+8, header_len, header, err)) return false;
+        const size_t start = 8 + (size_t)header_len;
+        auto data = [&](const std::string& name, bool matrix) -> const uint8_t* {
+            const auto* t = header.get(name);
+            if (!t) return nullptr;
+            const auto *dtype=t->get("dtype"), *shape=t->get("shape"), *off=t->get("data_offsets");
+            if (!dtype || dtype->s!="F32" || !shape || !shape->is_array() || !off || off->items.size()!=2) return nullptr;
+            if (matrix ? (shape->items.size()!=2 || shape->items[0].u64()!=(uint64_t)N || shape->items[1].u64()!=2)
+                       : (shape->items.size()!=1 || shape->items[0].u64()!=1)) return nullptr;
+            const uint64_t at=off->items[0].u64(), end=off->items[1].u64(), need=matrix?2*N*sizeof(float):sizeof(float);
+            if (at>file.size()-start || end<at || end>file.size()-start || end-at!=need) return nullptr;
+            return file.data()+start+at;
+        };
+        std::vector<float> basis((size_t)L*N*2, 0), strength((size_t)L, 0);
+        for (int l=8;l<=33;++l) {
+            const std::string prefix = "model.language_model.layers." + std::to_string(l) + ".";
+            int writers=0;
+            for (const auto& [name, item] : header.members) {
+                if (!name.starts_with(prefix) || !name.ends_with(".B")) continue;
+                const std::string writer=name.substr(prefix.size(),name.size()-prefix.size()-2);
+                if (writer!="self_attn.o_proj.weight" && writer!="linear_attn.out_proj.weight" && writer!="mlp.shared_expert.down_proj.weight" && writer!="mlp.experts.down_proj") { err="Unknown residual writer"; return false; }
+                const auto *b=data(name,true), *s=data(name.substr(0,name.size()-1)+"s",false);
+                float scale=0; if (s) std::memcpy(&scale,s,sizeof(scale));
+                if (!b || scale!=1.5f) { err="Invalid writer basis or strength"; return false; }
+                float* dst=basis.data()+(size_t)l*N*2;
+                if (writers && std::memcmp(dst,b,2*N*sizeof(float))) { err="Published writer bases differ within a layer"; return false; }
+                if (writers++==0) std::memcpy(dst,b,2*N*sizeof(float));
+                strength[l]=scale;
+            }
+            if (writers!=3) { err="Expected three Qwen4 writers at layer "+std::to_string(l); return false; }
+        }
+        summary="qwen4-writers:8-33:rank2";
+        return basalt::kernels::cvec_upload(basis,strength,2,8,33,N,streams,err);
+    }
     std::vector<float> data((size_t) (L * N), 0.0f);
     std::vector<bool> have((size_t) L, false);
     for (const auto& [path, scale] : o.files) {

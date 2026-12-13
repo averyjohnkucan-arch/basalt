@@ -294,5 +294,30 @@ class Cli(Tmp):
         self.assertIn("vision: GPU 8 is not found by nvidia-smi", err.getvalue())
 
 
+class Qwen4Shards(Tmp):
+    def test_qwen4_gguf_tokenizer_and_vision(self):
+        first = self.dir / "part-00001-of-00002.gguf"
+        first.touch()
+        projector = self.dir / "projector.gguf"
+        projector.touch()
+        meta = {"general.architecture": "qwen4exp", "qwen4exp.embedding_length": 2048,
+                "tokenizer.ggml.tokens": ["a", "b"], "tokenizer.ggml.token_type": [1, 1],
+                "tokenizer.ggml.pre": "qwen4", "tokenizer.chat_template": "template"}
+        spec = modelfile.ModelSpec(str(first), vision="dynamic", engine_words=("--mmproj", str(projector)))
+        with mock.patch("gguf_reader.GGUFFile") as reader:
+            reader.return_value.metadata = meta
+            cfg = modelfile.model_config(spec, self.engine_bin)
+            self.assertEqual(cfg["chat_protocol"], "qwen4")
+            self.assertEqual(json.loads(cfg["tokenizer"]["vocab.json"]), {"a": 0, "b": 1})
+            self.assertEqual(cfg["args"].count("--mmproj"), 1)
+            self.assertEqual(cfg["vision"]["mode"], "dynamic")
+            projector.unlink()
+            with self.assertRaisesRegex(ValueError, "mmproj"):
+                modelfile.model_config(spec, self.engine_bin)
+            meta["qwen4exp.embedding_length"] = 2560
+            with self.assertRaisesRegex(ValueError, "Qwen4"):
+                modelfile.model_config(spec, self.engine_bin)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -89,6 +89,10 @@ struct CommonOptions {
     /// --more-samplers on|off: --serve takes a request's tfs, typ, top_a, xtc, dyna and sm keys.  Off (the default)
     /// a request that sets one of them to more than off is refused, naming the flag.
     bool more_samplers = false;
+    bool qwen_vision_resident = false;
+    int qwen_kv_gpu_percent = 100;
+    bool qwen_gpu_index = false;
+    bool preallocate_kv = false;  ///< Back a single full context on CUDA at startup.
     int64_t kv_floor = 0;              ///< --kv-pool: 0 (on) the KV pool grows and shrinks with its conversations; N tokens (or core::kKvFloorFull) of it are held from start and never trimmed
     /// --serve runs up to this many sequences at once, one token each per batch window (0 = off).  A request
     /// sent as `BGEN <slot> <max_new> ...` reads its prompt and its first token through the usual path, then

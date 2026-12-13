@@ -261,6 +261,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         mb.weights = v_.w_ + t * K; mb.shared = v_.shared_ + t * N;
         if (!moe_combine_parts(g, l, K, mb, v_.parts_ + (size_t) t * K * N, v_.bo_ + t * N, cs, err)) return false;
     }
+    basalt::kernels::cvec_project_writer(v_.bo_, l, T, cs);
     stamp(l, 24);
     return layer_tail(l);
 }

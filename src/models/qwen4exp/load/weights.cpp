@@ -1,3 +1,4 @@
+#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -57,7 +58,8 @@ int weights(Context& context) {
     uint64_t df_bytes = 0;
     if (planned && !o.dflash2.empty() && o.spec >= 2) {
         basalt::core::Dflash2Config dc;
-        if (!basalt::core::Dflash2Config::from_meta(context.model_file->meta(), g, srcs.dflash2.bytes, dc, err)) {
+        const auto& metadata = srcs.external_draft_meta ? *srcs.external_draft_meta : context.model_file->meta();
+        if (!basalt::core::Dflash2Config::from_meta(metadata, g, srcs.dflash2.bytes, dc, err)) {
             basalt::log::error("basalt generate", "%s", err.c_str());
             return 1;
         }
@@ -120,6 +122,17 @@ int weights(Context& context) {
     if (!wt.load(pack_files, arena, pool_bytes, err, skip.empty() ? nullptr : &skip, true, context.reads)) {
         return fatal_start_error(err);
     }
+    if (!srcs.expert_planes.empty()) {
+        for (const auto& [name,w] : wt.all()) {
+            const int kind=(int)w.kind;
+            if (kind!=6 && kind!=7) continue;
+            int layer=-1; std::string role=name;
+            if(name.starts_with("blk.")) { layer=std::stoi(name.substr(4)); role=name.substr(name.find('.',4)+1); }
+            const void* compute=nullptr;
+            if(!basalt::kernels::gguf_operand(layer,role,kind,w.data,w.elements,compute,err) || !wt.bind_compute_operand(name,compute))
+                return fatal_start_error(err);
+        }
+    }
     // the 2048-wide shape's hyper-connection down and up matrices: the pack's FP8 copies, their only form
     if (basalt::core::hc_fp8_loaded() && !basalt::core::hc_fp8_place(wt, 0, i8_hi, nullptr, *context.reads, err))
         return fatal_start_error(err);
@@ -127,9 +140,6 @@ int weights(Context& context) {
     if (!basalt::core::check_all(wt, g, err)) {
         return fatal_start_error(o.model + ": " + err);
     }
-    basalt::log::info("basalt generate", "%llu MiB of weights from %s laid out in %.1f s (%zu tensors "
-                         "skipped: served from the source tensors)",
-                 (unsigned long long) (pool_bytes >> 20), o.model.c_str(), load_s(), skip.size());
     if (!hc8_names.empty()) {
         // the matrices held only as 8-bit copies are registered from the model file's table
         for (const std::string& n : hc8_names) {

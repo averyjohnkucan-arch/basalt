@@ -1,6 +1,7 @@
 // src/core/model_file.cpp - the .basalt reader, the byte ranges the loaders share, a small JSON parser and the
 // hc8 table.  Host only.  See the header.
 #include "basalt/core/model_file.hpp"
+#include "gguf_tokenizer.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/platform/file.hpp"
@@ -20,12 +21,14 @@ namespace basalt::core {
 // ================================ byte ranges ================================
 
 bool FileRange::exists() const {
+    if (text) return bytes == text->size();
     uint64_t sz = 0;
     if (path.empty() || !platform::file_size(path, sz)) return false;
     return offset <= sz && (bytes == 0 || bytes <= sz - offset);
 }
 
 uint64_t FileRange::size() const {
+    if (text) return text->size();
     uint64_t sz = 0;
     if (path.empty() || !platform::file_size(path, sz) || offset > sz) return 0;
     return bytes != 0 ? bytes : sz - offset;
@@ -69,6 +72,10 @@ bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std:
     constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
     if (r.bytes != 0 && (off > r.bytes || n > r.bytes - off)) { err = "read past the end of a section of " + r.path; return false; }
     if (off > kMaxU64 - r.offset || n > kMaxU64 - (r.offset + off)) { err = "read offset overflows in " + r.path; return false; }
+    if (r.text) {
+        if (off > r.text->size() || n > r.text->size()-off) { err="metadata range outside index"; return false; }
+        std::memcpy(dst,r.text->data()+off,(size_t)n); return true;
+    }
     constexpr uint64_t kDirectMin = 256ull << 10;
     if (n >= kDirectMin && pread_direct(r.path, dst, n, r.offset + off)) return true;
     const int fd = platform::open_fd_utf8(r.path);
@@ -80,6 +87,7 @@ bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std:
 }
 
 bool read_range(const FileRange& r, std::vector<uint8_t>& out, std::string& err) {
+    if (r.text) { out.assign(r.text->begin(),r.text->end()); return true; }
     uint64_t sz = 0;
     if (r.path.empty() || !platform::file_size(r.path, sz)) { err = "cannot open " + r.path; return false; }
     if (r.offset > sz || (r.bytes != 0 && r.bytes > sz - r.offset)) {
@@ -293,6 +301,7 @@ bool ModelFile::open(const std::string& path, std::string& err) {
     sections_.clear();
     meta_ = Json{};
     meta_loaded_ = false;
+    raw_gguf_ = false;
     uint64_t actual = 0;
     if (!platform::file_size(path, actual)) { err = "cannot open " + path; return false; }
     if (actual < kHeaderBytes) { err = path + ": not a .basalt model file (too short)"; return false; }
@@ -303,6 +312,24 @@ bool ModelFile::open(const std::string& path, std::string& err) {
         const bool ok = platform::pread_all(fd, head.data(), kHeaderBytes, 0);
         platform::close_fd(fd);
         if (!ok) { err = "cannot read the header of " + path; return false; }
+    }
+    if (std::memcmp(head.data(),"GGUF",4)==0) {
+        try {
+            const GgufFile gg(path);
+            const auto* arch=gg.get("general.architecture");
+            if (!arch || arch->s.empty()) { err = "Missing GGUF architecture"; return false; }
+            Json kv; kv.type=Json::Type::Object;
+            for (const auto& [name,value] : gg.metadata()) {
+                Json j;
+                if (value.type==MetaType::STRING) { j.type=Json::Type::String; j.s=value.s; }
+                else if (value.type==MetaType::ARRAY) { j.type=Json::Type::Array; j.count=value.count; }
+                else if (value.type==MetaType::F32 || value.type==MetaType::F64) { j.type=Json::Type::Float; j.f=value.f; }
+                else { j.type=Json::Type::Int; j.u=value.u; }
+                kv.members.emplace(name,std::move(j));
+            }
+            meta_.type=Json::Type::Object; meta_.members["gguf_kv"]=std::move(kv);
+            raw_gguf_=true; meta_loaded_=true; file_bytes_=actual; return true;
+        } catch (const std::exception& e) { err=e.what(); return false; }
     }
     FileHeader h;
     std::memcpy(&h, head.data(), sizeof h);
@@ -346,6 +373,7 @@ const ModelFile::Section* ModelFile::find(const std::string& name) const {
 }
 
 FileRange ModelFile::range(const std::string& name) const {
+    if (raw_gguf_) return gguf_tokenizer_range(path_,name);
     const Section* s = find(name);
     // an empty section reads as absent (a zero size would mean "to the end of the file")
     if (s == nullptr || s->bytes == 0) return {};
@@ -353,6 +381,7 @@ FileRange ModelFile::range(const std::string& name) const {
 }
 
 bool ModelFile::read(const std::string& name, std::vector<uint8_t>& out, std::string& err) const {
+    if(raw_gguf_) return read_range(range(name),out,err);
     const Section* s = find(name);
     if (s == nullptr) { err = path_ + " has no '" + name + "' section"; return false; }
     out.resize((size_t) s->bytes);
@@ -397,6 +426,7 @@ MetaValue meta_value(const Json& j) {
 }  // namespace
 
 bool ModelFile::register_gguf_view(std::string& err) const {
+    if (raw_gguf_) return true;
     const Json* kv = meta_.get("gguf_kv");
     const Json* tensors = meta_.get("tensors");
     const Section* gg = find("gguf");

@@ -32,7 +32,7 @@ struct Cvec {
     bool loaded() const { return dir != nullptr; }
     /// Layer l's FFN write is followed by the vector (with a real direction there).  Decided at load time, never
     /// per request: it changes where the residual write happens, so the graphs depend on it.
-    bool covers(int64_t l) const { return loaded() && l >= first && l <= last && l < (int64_t) steered.size() && steered[(size_t) l]; }
+    bool covers(int64_t l) const { return mode != 2 && loaded() && l >= first && l <= last && l < (int64_t) steered.size() && steered[(size_t) l]; }
     std::vector<bool> steered;    ///< host copy of s_l != 0
 };
 
@@ -47,6 +47,10 @@ bool cvec_upload(const std::vector<float>& dir, const std::vector<float>& s, int
 /// runs on, and every stage of a layer split or a prompt split applies the vector on its own card).  No-op without a
 /// vector or when this device has them already.
 bool cvec_replicate(std::string& err);
+
+/// Project a block's writer output before its hyper-connection injection (published Qwen4 rank-two edit).
+void cvec_project_writer(float* output, int64_t layer, int64_t tokens, void* stream);
+void cvec_project_writer_bf16(uint16_t* output, int64_t layer, int64_t tokens, void* stream);
 
 /// The per-request switch, on every device that holds the vector.  Synchronizes them when it changes, so call it
 /// between requests.

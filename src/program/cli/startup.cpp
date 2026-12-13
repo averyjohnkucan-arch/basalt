@@ -44,6 +44,12 @@ std::optional<int> resolve_adapter(const std::string& path, const model::ModelAd
         basalt::log::error("basalt", "--model: %s", model::unavailable_architecture(name).c_str());
         return 2;
     }
+    if (file.raw_gguf() && !adapter->accepts_raw_gguf()) {
+        adapter = nullptr;
+        if (quiet) return std::nullopt;
+        basalt::log::error("basalt", "--model: %s needs a Basalt pack", name.c_str());
+        return 2;
+    }
     identity = program::identify_pack(file);
     return std::nullopt;
 }

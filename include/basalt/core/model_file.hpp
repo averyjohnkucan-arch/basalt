@@ -33,6 +33,12 @@ struct FileRange {
     uint64_t offset = 0;
     uint64_t bytes = 0;
 
+    // Small header-derived index data has no backing weight file.
+    std::shared_ptr<const std::string> text;
+    static FileRange metadata(std::string label, std::string value) {
+        FileRange r(std::move(label)); r.bytes=value.size();
+        r.text=std::make_shared<const std::string>(std::move(value)); return r;
+    }
     FileRange() = default;
     explicit FileRange(std::string p, uint64_t off = 0, uint64_t n = 0) : path(std::move(p)), offset(off), bytes(n) {}
 
@@ -90,6 +96,7 @@ public:
     /// Opens `path`: checks the magic, the version, the size and every section's bounds, and reads the table.
     bool open(const std::string& path, std::string& err);
     const std::string& path() const { return path_; }
+    bool raw_gguf() const { return raw_gguf_; }
     uint64_t file_bytes() const { return file_bytes_; }
     const std::vector<Section>& sections() const { return sections_; }
     const Section* find(const std::string& name) const;
@@ -110,12 +117,17 @@ private:
     std::vector<Section> sections_;
     Json meta_;
     bool meta_loaded_ = false;
+    bool raw_gguf_ = false;
 };
 
 /// Where each loader reads from: the sections of the .basalt.
 struct ModelSources {
     FileRange dense, dense_index, experts, experts_layout, hc8;
+    // One gate, up and down range per layer in the original GGUF. Each contains all experts in source order.
+    std::vector<std::vector<FileRange>> expert_planes;
+    std::string ple_shard;
     FileRange mtp_dense, mtp_dense_index, mtp_experts, mtp_draft_vocab;
+    std::shared_ptr<const Json> external_draft_meta;
     FileRange dflash2;   ///< a block drafter's safetensors, stored whole (meta.dflash2 maps it)
     FileRange dmtp;      ///< the DMTP block drafter's safetensors, stored whole (meta.dmtp maps it)
     /// The vision projector GGUF (`vision/mmproj`), opened in place by the image encoders.

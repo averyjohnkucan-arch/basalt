@@ -1,3 +1,4 @@
+#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -22,6 +23,7 @@ namespace basalt::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::head() {
+    basalt::kernels::gguf_prepare_operands(-1,cs);
     using namespace basalt::kernels;
     // ---- the head, T columns, and the argmax of each
     stamp(g.n_layers, 0);

@@ -133,6 +133,10 @@ struct Options : CommonOptions {
     /// result) goes through the verify windows, S tokens at a time, instead of the batched prompt path (0 = always
     /// the batched path)
     int64_t short_read = model::flag_default::short_read;
+    std::string external_draft, external_draft_index;
+    std::string mtp_pack;     ///< Matching published Qwen4 MTP sections for a direct-GGUF target.
+    std::string mtp_vocab_text; ///< Maintainer's original text vocabulary for a pack without an embedded subset.
+    std::string raw_projector;   ///< Published mmproj GGUF beside a direct-GGUF trunk.
     /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
     int64_t prompt_cache_every = model::flag_default::prompt_cache_every;
 };

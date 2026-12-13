@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/options.hpp"
 
 #include <algorithm>
+#include "basalt/log.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -26,6 +27,21 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     basalt::core::Diag& diag = basalt::core::diagnostics();
     const std::string text = value.text != nullptr ? value.text : "";
     switch (row.id) {
+    case Flag::preallocate_kv: o.preallocate_kv = true; break;
+    case Flag::qwen_vision_resident: o.qwen_vision_resident = true; break;
+    case Flag::qwen_gpu_index: o.qwen_gpu_index = true; break;
+    case Flag::qwen_kv_gpu_percent: if (value.number != 50 && value.number != 80 && value.number != 100) {
+            basalt::log::error("basalt", "--qwen-kv-gpu-percent requires 50, 80 or 100");
+            code = 2;
+            return true;
+        }
+        o.qwen_kv_gpu_percent = (int) value.number; break;
+    case Flag::qwen_mtp_pack: o.mtp_pack = text; break;
+    case Flag::qwen_mtp_vocab: o.mtp_vocab_text = text; break;
+    case Flag::draft_safetensors: o.external_draft = text; break;
+    case Flag::draft_tensor_index: o.external_draft_index = text; break;
+    case Flag::mmproj: o.raw_projector = text; break;
+    case Flag::qwen4_writer_edit: o.control_vector.mode = 2; o.control_vector.files = {{text, 1.0f}}; break;
     case Flag::prompt_cache_every: o.prompt_cache_every = value.number; break;
     case Flag::dump_residual: o.dump_residual = text; break;
     case Flag::dump_mixed: o.dump_mixed = text; break;

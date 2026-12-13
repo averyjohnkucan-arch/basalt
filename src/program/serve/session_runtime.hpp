@@ -319,6 +319,7 @@ private:
     Flow complete_begin() override;
     Flow make_room() override;
     bool release_room() override;
+    bool cvec_wanted() const override { return req_cvec < 0 ? rt_.session().writer_edit_default() : req_cvec != 0; }
     void set_cvec() override { rt_.session().set_control_vector(want_cvec); }
     bool checkpoint_mount(const ConvCheckpoint& c) override;
     Flow set_sampling() override;
