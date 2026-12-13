@@ -189,6 +189,13 @@ __global__ void dequant_kernel(const uint8_t* __restrict__ blocks, int64_t row_b
     }
 }
 
+// Dense BF16 rows have no block padding. Use the same output conversion as the quantized paths.
+template <typename T>
+__global__ void dense_bf16_operand(const uint16_t* input, T* output, int64_t count) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) put(output + i, 0, __uint_as_float((uint32_t) input[i] << 16));
+}
+
 bool geometry(int type, int& block_elems, int& block_bytes) {
     switch (type) {
     case 2: block_elems = 32; block_bytes = 18; return true;
@@ -201,6 +208,7 @@ bool geometry(int type, int& block_elems, int& block_bytes) {
     case 13: block_elems = 256; block_bytes = 176; return true;
     case 14: block_elems = 256; block_bytes = 210; return true;
     case 23: block_elems = 256; block_bytes = 136; return true;
+    case 30: block_elems = 1; block_bytes = 2; return true;
     case 42: block_elems = 64; block_bytes = 18; return true;
     default: return false;
     }
@@ -218,12 +226,18 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
     const unsigned grid = (unsigned) ((total + 255) / 256);
     const uint8_t* p = (const uint8_t*) blocks;
     cudaStream_t st = (cudaStream_t) stream;
-const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
+    const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
 #define DEQUANT_CASE(TY) \
     if (vec) dequant_kernel<TY, T, true><<<grid, 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out); \
     else dequant_kernel<TY, T, false><<<grid, 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out); \
     break
     switch (type) {
+    case 30: {
+        const int64_t count = rows * cols;
+        dense_bf16_operand<<<(unsigned) ((count + 255) / 256), 256, 0, st>>>(
+            (const uint16_t*) blocks + row0 * cols, out, count);
+        break;
+    }
     case 2: DEQUANT_CASE(2);
     case 6: DEQUANT_CASE(6);
     case 7: DEQUANT_CASE(7);
@@ -243,12 +257,7 @@ const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
 
 }  // namespace
 
-__global__ void dense_bf16_operand(const uint16_t* input,uint16_t* output,int64_t count) {
-    int64_t i=(int64_t)blockIdx.x*blockDim.x+threadIdx.x;
-    if(i<count) output[i]=__half_as_ushort(__float2half_rn(__uint_as_float((uint32_t)input[i]<<16)));
-}
 bool dequant_bf16_supported(int ggml_type) noexcept {
-    if(ggml_type==30) return true;
     int a, b;
     return geometry(ggml_type, a, b);
 }
@@ -265,11 +274,6 @@ void dequant_bf16(int ggml_type, const void* blocks, int64_t row0, int64_t rows,
 
 void dequant_f16(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, uint16_t* out,
                  void* stream) {
-    if (ggml_type==30) {
-        const int64_t size=rows*cols;
-        dense_bf16_operand<<<(unsigned)((size+255)/256),256,0,(cudaStream_t)stream>>>((const uint16_t*)blocks+row0*cols,out,size);
-        return;
-    }
     if (iq_only(ggml_type)) {
         iq_dequant_f16(ggml_type, (const uint8_t*) blocks + (size_t) row0 * iq_row_bytes(ggml_type, cols), rows * cols,
                        out, stream);
