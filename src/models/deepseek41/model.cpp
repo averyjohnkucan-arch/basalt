@@ -176,7 +176,8 @@ bool DsModel::load(core::LoadPlan& plan, bool ple_ram, const std::string& extern
         const std::string& table = external_engram.empty() ? path_ : external_engram;
         uint64_t offset = e.file_offset;
         if (!external_engram.empty()) {
-            if (!external_engram_offset(table, e.rows, e.row_bytes, e.row_values, e.type, e.layers, offset, err))
+            if (!external_engram_offset(table, e.rows, e.row_bytes, e.row_values, e.type, e.layers,
+                                        e.hash.offsets, e.hash.primes, e.hash.n_cols(), offset, err))
                 return false;
             basalt::log::info("basalt deepseek41", "external Engram: %s, %llu rows of %u bytes", table.c_str(),
                               (unsigned long long) e.rows, e.row_bytes);

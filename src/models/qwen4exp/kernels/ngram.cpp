@@ -286,7 +286,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     }
     impl_->hd = (int) t->shape[0];
     const int hd = impl_->hd;
-    // IQ4_NL, Q5_0, Q5_1, Q8_0, BF16 or EXL3 rows
+    // IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, F8_E4M3 or EXL3 rows
     if (std::strcmp(t->type_name(), "IQ4_NL") == 0) impl_->fmt = PleFormat::IQ4_NL;
     else if (std::strcmp(t->type_name(), "Q5_0") == 0) impl_->fmt = PleFormat::Q5_0;
     else if (std::strcmp(t->type_name(), "Q5_1") == 0) impl_->fmt = PleFormat::Q5_1;
@@ -296,12 +296,13 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->fmt = PleFormat::F8_E4M3;
         const MetaValue* sc = impl_->file->get("basalt.ple.scale");
         if (sc == nullptr) sc = impl_->file->get("strata.ple.scale");
-        if (sc == nullptr || !sc->is_num() || !(sc->num() > 0) || !std::isfinite(sc->num())) {
+        const double scale = sc && sc->is_num() && sc->type != MetaType::BOOL ? sc->num() : 0.;
+        impl_->f8_scale = scale > 0 && scale <= std::numeric_limits<float>::max() ? (float) scale : 0.f;
+        if (!(impl_->f8_scale > 0) || !std::isfinite(impl_->f8_scale)) {
             err = "F8_E4M3 per-layer token embeddings need basalt.ple.scale (a positive finite number)";
             close();
             return false;
         }
-        impl_->f8_scale = (float) sc->num();
     }
     else if (t->type > (uint32_t) PLE_EXL3_TYPE_BASE && t->type <= (uint32_t) PLE_EXL3_TYPE_BASE + 8) {
         // each head's bias is its own small tensor beside the table
@@ -329,7 +330,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
             impl_->head_bias[i] = f32_from_f16(v);
         }
     } else {
-        err = std::string("per_layer_token_embd.weight is ") + t->type_name() + ", not IQ4_NL, Q5_0, Q5_1, Q8_0, BF16 or EXL3R_<K>";
+        err = std::string("per_layer_token_embd.weight is ") + t->type_name() + ", not IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, F8_E4M3 or EXL3R_<K>";
         close();
         return false;
     }
