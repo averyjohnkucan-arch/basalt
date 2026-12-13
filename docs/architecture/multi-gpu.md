@@ -8,13 +8,13 @@ idle without the user having named it. Batching is built the same way (see [batc
 ## The settings
 
 `gpu` says which cards, `gpu-mode` what they do together, `gpu-share` in what proportions. The same three names are used by the
-flags (`--gpu`, `--gpu-mode`, `--gpu-share`) of `basalt`, `basalt-bench` and `basalt-probe`, and by the entry options of the
+flags (`--gpu`, `--gpu-mode`, `--gpu-share`) of `basalt` and `basalt-bench`, and by the entry options of the
 server config (`serve/config.py` `MODEL_OPTIONS`), so each model in a config sets its own.
 
 | Setting | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `gpu` | `0`, `0,1`, `1,0,2`, ..., `all` | GPU 0 alone, with one warning that names the other visible cards | The cards, numbered as `nvidia-smi` numbers them. The first card listed is the main card. `all` is every visible card in order, so GPU 0 is the main card. |
-| `gpu-mode` | `peer`, `split`, `tensor` | none | Required when `gpu` names two or more cards; an error with one card. |
+| `gpu-mode` | `peer`, `split` (`tensor` parses, but no model runs it) | none | Required when `gpu` names two or more cards; an error with one card. |
 | `gpu-share` | positive numbers, one per card, such as `3,1` | see [shares](#shares) | Relative shares in the order of `gpu`; an error with one card. |
 
 - **peer:** the main card runs every layer and the others help: experts and prompt stages in a mixture-of-experts model, prompt
@@ -33,8 +33,7 @@ mode, not part of the shared layer.
 Parsing is `program/gpu_select.cpp`, before any CUDA call. The server asks the engine for the same checks with `--gpu-plan` (one
 JSON line with the cards, mode and shares; it takes the model, so the model's modes are checked too), so a config error stops the
 start before any load. `choose_gpus` checks the cards and `check_gpu_modes` the model's `gpu_modes()`; the shared deal and cut
-(`model/multi_gpu.cpp`) refuse what needs the shares. Texts, as printed (`gpu` is the setting as written, the model its adapter's
-`model_name()`):
+(`model/multi_gpu.cpp`) refuse what needs the shares. Texts, as printed (`gpu` is the setting as written, the model its registry name):
 
 ```
 gpu "auto": expected a card number like 0, a list like 0,1 (the first is the main card), or all
@@ -191,8 +190,9 @@ Model-specific peer behaviour worth knowing when extending:
 - **27B** peer: the prompt stage reads within the last layers of the model (`stage_lo`); a peer that would read nothing
   (`--kv-resident`, no prompt long enough at the context, no room for its layers) is refused. Split keeps each layer's cells and
   state on its card.
-- **Inkling** peer: spilled experts live on the peer's VRAM only (no RAM copy); `core::PeerExperts` computes those pairs beside
-  the CPU pool in decode, and a prompt layer's rows with a pair on the peer go to a second lane whose partial sums come back.
+- **Inkling** peer: spilled experts live on the peer's VRAM only, with host copies only for the layers the peer
+  prefill arena holds; `core::PeerExperts` computes those pairs beside the CPU pool in decode, and a prompt layer's
+  rows with a pair on the peer go to a second lane whose partial sums come back.
 
 ## Conformance
 

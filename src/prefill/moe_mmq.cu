@@ -86,16 +86,22 @@ __global__ void q2_kernel(const uint8_t* __restrict__ blob, uint16_t* __restrict
         return;
     }
     const uint4 q = *(const uint4*) codes;
-    const uint16_t* qh = (const uint16_t*) &q;
     out[0] = *scale;
-#pragma unroll
-    for (int k = 0; k < 8; ++k) out[1 + k] = qh[k];
+    out[1] = (uint16_t) (q.x & 0xffffu);
+    out[2] = (uint16_t) (q.x >> 16);
+    out[3] = (uint16_t) (q.y & 0xffffu);
+    out[4] = (uint16_t) (q.y >> 16);
+    out[5] = (uint16_t) (q.z & 0xffffu);
+    out[6] = (uint16_t) (q.z >> 16);
+    out[7] = (uint16_t) (q.w & 0xffffu);
+    out[8] = (uint16_t) (q.w >> 16);
 }
 
 template <bool CAP>
 __global__ void swiglu_kernel(const float* __restrict__ gu, float* __restrict__ h, int64_t rows, int64_t n_ff,
                               bool interleaved, const float4* __restrict__ tail, const int32_t* __restrict__ bounds, int n,
-                              float cg, float cu, const int32_t* __restrict__ row_expert, size_t tail_stride) {
+                              float cg, float cu, const int32_t* __restrict__ row_expert, size_t tail_stride,
+                              bool scale_gu, bool scale_down) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= rows * n_ff) return;
     const int64_t r = i / n_ff, k = i % n_ff;
@@ -117,14 +123,17 @@ __global__ void swiglu_kernel(const float* __restrict__ gu, float* __restrict__ 
     else
         while (q + 1 < n && bounds[q + 1] <= r) ++q;
     const float4 s = *(const float4*) ((const uint8_t*) tail + (size_t) q * tail_stride);   // {s_gate, s_up, s_down, -}
-    g *= s.x;
-    u *= s.y;
+    if (scale_gu) {
+        g *= s.x;
+        u *= s.y;
+    }
+    const float down = scale_down ? s.z : 1.0f;
     if constexpr (CAP) {
         const float gc = cg > 0.0f ? cg * tanhf(g / cg) : g;
         const float uc = cu > 0.0f ? cu * tanhf(u / cu) : u;
-        h[i] = __fmul_rn(__fmul_rn(gc, 1.0f / (1.0f + expf(-g))), uc) * s.z;
+        h[i] = __fmul_rn(__fmul_rn(gc, 1.0f / (1.0f + expf(-g))), uc) * down;
     } else {
-        h[i] = g / (1.0f + __expf(-g)) * u * s.z;
+        h[i] = g / (1.0f + __expf(-g)) * u * down;
     }
 }
 
@@ -349,6 +358,31 @@ bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gate_bytes,
     return true;
 }
 
+struct PointArgs {
+    const uint8_t* blob[kGatherGroupMax];
+};
+__global__ void point_group_kernel(PointArgs pa, int first, int n, size_t up_off, size_t down_off, const void** ptrs,
+                                   size_t tail_off, uint8_t* tail_dst) {
+    const int q = first + (int) threadIdx.x;
+    if (q >= n) return;
+    const uint8_t* b = pa.blob[q];
+    ptrs[q] = b;
+    ptrs[kGatherGroupMax + q] = b + up_off;
+    ptrs[2 * kGatherGroupMax + q] = b + down_off;
+    if (tail_dst != nullptr)
+        for (int i = 0; i < 16; ++i) tail_dst[16 * q + i] = b[tail_off + i];
+}
+
+void point_group(const GatherGroup& g, size_t up_off, size_t down_off, const void** ptrs, void* stream, size_t tail_off,
+                 void* tail_dst) {
+    if (g.n <= g.first) return;
+    PointArgs pa{};
+    for (int q = g.first; q < g.n; ++q) pa.blob[q] = g.blob[q];
+    point_group_kernel<<<1, kGatherGroupMax, 0, (cudaStream_t) stream>>>(pa, g.first, g.n, up_off, down_off, ptrs, tail_off,
+                                                                         (uint8_t*) tail_dst);
+    ck(cudaGetLastError(), "point_group");
+}
+
 void gather_q2(const uint8_t* blob, void* gu_dst, void* d_dst, void* stream) {
     q2_kernel<<<blocks(1280LL * 40 + 2560LL * 10), 256, 0, (cudaStream_t) stream>>>(blob, (uint16_t*) gu_dst,
                                                                                          (uint16_t*) d_dst);
@@ -363,10 +397,12 @@ void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interlea
     const size_t ts = form.tail_stride ? form.tail_stride : sizeof(float4);
     if (form.gate_softcap > 0.0f || form.up_softcap > 0.0f)
         swiglu_kernel<true><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved, (const float4*) tail, bounds, n,
-                                                                form.gate_softcap, form.up_softcap, form.row_expert, ts);
+                                                                form.gate_softcap, form.up_softcap, form.row_expert, ts,
+                                                                form.scale_gu, form.scale_down);
     else
         swiglu_kernel<false><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved, (const float4*) tail, bounds, n,
-                                                                 0.0f, 0.0f, form.row_expert, ts);
+                                                                 0.0f, 0.0f, form.row_expert, ts,
+                                                                 form.scale_gu, form.scale_down);
     ck(cudaGetLastError(), "swiglu");
 }
 

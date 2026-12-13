@@ -1,6 +1,7 @@
 // src/core/model_file.cpp - the .basalt reader, the byte ranges the loaders share, a small JSON parser and the
 // hc8 table.  Host only.  See the header.
 #include "basalt/core/model_file.hpp"
+#include "gguf_tokenizer.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/platform/file.hpp"
@@ -20,12 +21,14 @@ namespace basalt::core {
 // ================================ byte ranges ================================
 
 bool FileRange::exists() const {
+    if (text) return bytes == text->size();
     uint64_t sz = 0;
     if (path.empty() || !platform::file_size(path, sz)) return false;
     return offset <= sz && (bytes == 0 || bytes <= sz - offset);
 }
 
 uint64_t FileRange::size() const {
+    if (text) return text->size();
     uint64_t sz = 0;
     if (path.empty() || !platform::file_size(path, sz) || offset > sz) return 0;
     return bytes != 0 ? bytes : sz - offset;
@@ -69,6 +72,10 @@ bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std:
     constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
     if (r.bytes != 0 && (off > r.bytes || n > r.bytes - off)) { err = "read past the end of a section of " + r.path; return false; }
     if (off > kMaxU64 - r.offset || n > kMaxU64 - (r.offset + off)) { err = "read offset overflows in " + r.path; return false; }
+    if (r.text) {
+        if (off > r.text->size() || n > r.text->size()-off) { err="metadata range outside index"; return false; }
+        std::memcpy(dst,r.text->data()+off,(size_t)n); return true;
+    }
     constexpr uint64_t kDirectMin = 256ull << 10;
     if (n >= kDirectMin && pread_direct(r.path, dst, n, r.offset + off)) return true;
     const int fd = platform::open_fd_utf8(r.path);
@@ -80,6 +87,7 @@ bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std:
 }
 
 bool read_range(const FileRange& r, std::vector<uint8_t>& out, std::string& err) {
+    if (r.text) { out.assign(r.text->begin(),r.text->end()); return true; }
     uint64_t sz = 0;
     if (r.path.empty() || !platform::file_size(r.path, sz)) { err = "cannot open " + r.path; return false; }
     if (r.offset > sz || (r.bytes != 0 && r.bytes > sz - r.offset)) {
@@ -293,6 +301,7 @@ bool ModelFile::open(const std::string& path, std::string& err) {
     sections_.clear();
     meta_ = Json{};
     meta_loaded_ = false;
+    raw_gguf_ = false;
     uint64_t actual = 0;
     if (!platform::file_size(path, actual)) { err = "cannot open " + path; return false; }
     if (actual < kHeaderBytes) { err = path + ": not a .basalt model file (too short)"; return false; }
@@ -303,6 +312,24 @@ bool ModelFile::open(const std::string& path, std::string& err) {
         const bool ok = platform::pread_all(fd, head.data(), kHeaderBytes, 0);
         platform::close_fd(fd);
         if (!ok) { err = "cannot read the header of " + path; return false; }
+    }
+    if (std::memcmp(head.data(),"GGUF",4)==0) {
+        try {
+            const GgufFile gg(path);
+            const auto* arch=gg.get("general.architecture");
+            if (!arch || arch->s.empty()) { err = "Missing GGUF architecture"; return false; }
+            Json kv; kv.type=Json::Type::Object;
+            for (const auto& [name,value] : gg.metadata()) {
+                Json j;
+                if (value.type==MetaType::STRING) { j.type=Json::Type::String; j.s=value.s; }
+                else if (value.type==MetaType::ARRAY) { j.type=Json::Type::Array; j.count=value.count; }
+                else if (value.type==MetaType::F32 || value.type==MetaType::F64) { j.type=Json::Type::Float; j.f=value.f; }
+                else { j.type=Json::Type::Int; j.u=value.u; }
+                kv.members.emplace(name,std::move(j));
+            }
+            meta_.type=Json::Type::Object; meta_.members["gguf_kv"]=std::move(kv);
+            raw_gguf_=true; meta_loaded_=true; file_bytes_=actual; return true;
+        } catch (const std::exception& e) { err=e.what(); return false; }
     }
     FileHeader h;
     std::memcpy(&h, head.data(), sizeof h);
@@ -346,6 +373,7 @@ const ModelFile::Section* ModelFile::find(const std::string& name) const {
 }
 
 FileRange ModelFile::range(const std::string& name) const {
+    if (raw_gguf_) return gguf_tokenizer_range(path_,name);
     const Section* s = find(name);
     // an empty section reads as absent (a zero size would mean "to the end of the file")
     if (s == nullptr || s->bytes == 0) return {};
@@ -353,6 +381,7 @@ FileRange ModelFile::range(const std::string& name) const {
 }
 
 bool ModelFile::read(const std::string& name, std::vector<uint8_t>& out, std::string& err) const {
+    if(raw_gguf_) return read_range(range(name),out,err);
     const Section* s = find(name);
     if (s == nullptr) { err = path_ + " has no '" + name + "' section"; return false; }
     out.resize((size_t) s->bytes);
@@ -397,6 +426,7 @@ MetaValue meta_value(const Json& j) {
 }  // namespace
 
 bool ModelFile::register_gguf_view(std::string& err) const {
+    if (raw_gguf_) return true;
     const Json* kv = meta_.get("gguf_kv");
     const Json* tensors = meta_.get("tensors");
     const Section* gg = find("gguf");
@@ -466,6 +496,7 @@ void model_sources(const ModelFile& m, ModelSources& s) {
     s.mtp_experts = m.range("mtp/experts");
     s.mtp_draft_vocab = m.range("mtp/draft_vocab");
     s.dflash2 = m.range("dflash2");
+    s.dmtp = m.range("dmtp");
     s.vision = m.range("vision/mmproj");
     s.model_path = m.path();
 }
@@ -523,5 +554,60 @@ bool hc8_read(const FileRange& r, std::map<std::string, Hc8Copy>& out, std::stri
     }
     return true;
 }
+
+// ================================ the hc_fp8 table ================================
+
+namespace {
+std::map<std::string, HcFp8Copy>& hc_fp8_table() {
+    static std::map<std::string, HcFp8Copy> t;
+    return t;
+}
+}  // namespace
+
+bool hc_fp8_read(const ModelFile& mf, std::string& err) {
+    auto& t = hc_fp8_table();
+    t.clear();
+    const Json* rec = mf.meta().get("hc_fp8");
+    if (rec == nullptr) return true;
+    const FileRange r = mf.range("hc_fp8");
+    const Json* tensors = rec->get("tensors");
+    if (r.empty() || tensors == nullptr || !tensors->is_object()) {
+        err = "meta.hc_fp8 does not describe the hc_fp8 section";
+        return false;
+    }
+    const auto is_u64 = [](const Json* j) { return j != nullptr && j->type == Json::Type::Int && !j->neg; };
+    const auto mul_u64 = [](uint64_t a, uint64_t b, uint64_t& prod) {
+        if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a) return false;
+        prod = a * b;
+        return true;
+    };
+    for (const auto& [name, e] : tensors->members) {
+        const Json *rows = e.get("rows"), *cols = e.get("cols"), *codes = e.get("codes"), *scales = e.get("scales");
+        uint64_t q_bytes = 0, s_bytes = 0;
+        const bool ok = is_u64(rows) && is_u64(cols) && is_u64(codes) && is_u64(scales) &&
+                        rows->u64() <= std::numeric_limits<uint32_t>::max() &&
+                        cols->u64() <= std::numeric_limits<uint32_t>::max() &&
+                        mul_u64(rows->u64(), cols->u64(), q_bytes) && mul_u64(rows->u64(), 2, s_bytes) &&
+                        codes->u64() <= r.bytes && q_bytes <= r.bytes - codes->u64() &&
+                        scales->u64() <= r.bytes && s_bytes <= r.bytes - scales->u64();
+        if (!ok) {
+            err = "meta.hc_fp8: " + name + " lies outside the section";
+            t.clear();
+            return false;
+        }
+        t[name] = HcFp8Copy{r.path, (uint32_t) rows->u64(), (uint32_t) cols->u64(), r.offset + codes->u64(),
+                            r.offset + scales->u64()};
+    }
+    return true;
+}
+
+const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols) {
+    const auto it = hc_fp8_table().find(name);
+    if (it == hc_fp8_table().end() || (int) it->second.rows != rows || (int) it->second.cols != cols) return nullptr;
+    return &it->second;
+}
+
+bool hc_fp8_loaded() { return !hc_fp8_table().empty(); }
+const std::map<std::string, HcFp8Copy>& hc_fp8_all() { return hc_fp8_table(); }
 
 }  // namespace basalt::core

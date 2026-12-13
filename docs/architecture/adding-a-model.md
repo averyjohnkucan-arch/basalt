@@ -31,14 +31,46 @@ Registering it is one word: the id in `BASALT_BUILTIN_MODELS` (`cmake/models.cma
 
 The router then needs one config entry. Nothing in the server names a model.
 
-Its entry in [models.json](../models/models.json) states what it supports, under the name its adapter's `model_name` returns:
+Its entry in [models.json](../models/models.json) states what it supports, under the name of its registry entry (below):
 `type` (`moe` or `dense`), `maxContext` (the trained length), `input` (`text`, `image`, `video`, `audio`), `maxGpus` (the most
 cards any `gpu-mode` takes), `expertsInRam`, `pack` (a Hugging Face URL, or `null`) and `guide`.
+
+## What the core holds for a session
+
+A session forwards these to the shared pieces and writes none of them itself:
+
+- The requests on a window's head rows, `core::HeadDraws` (`basalt/core/head_draws.hpp`): a request's logit bias on the card, a row
+  drawn again under a grammar mask or a bias, and the logprobs of a window's rows. The session holds one, gives it its own
+  allocation once (`init`), says where its last window left the rows in a `core::HeadRows` (logits, stream, the penalties' history,
+  a row map when its rows are not in request order) and forwards `set_logit_bias`, `resample_row` and `row_logprobs`. Its own draw
+  passes `bias()` to the sampler. The session words a failure with its own prefix.
+- The expert tier reports (`basalt/core/tier_reports.hpp`): `expert_counts`, `experts_by_card`, `expert_map` and the tier words of
+  `info_words`, over the session's tiers in layer order (one for each card that runs layers).
+- Small load helpers: a device buffer into its owner's list (`core::device_take`), the meta readers of `basalt/model/pack_json.hpp`
+  (`numbers`, `ints`, `num_or`, `int_array`, `tensor_layer`) and BF16 widening (`kernels::f32_from_bf16`).
+
+The prompt read, the windows and their draw, the caches with their parked form, and the placement stay the model's: each port's
+grid, yield points, sync points and cache layout differ.
+
+## The model registry
+
+`src/models/registry_table.cpp` is the one list of every supported model, and `src/program/model_registry.cpp` matches a pack against it and reads its quant. The pack's display name is read nowhere. The table sits under `src/models/` because shared code may not name a model; it is data only and lists every model whether or not the build has it, so a build of one model reads another's pack the same way. A new model needs:
+
+- A line in the table: the model's name as community rows write it, its architecture (`general.architecture`, and a second spelling when a converted pack keeps the source file's), the key prefix of its `gguf_kv`, and the shape fingerprint (layer count, width and routed expert count, `0` for none), taken from the release as its adapter and loader check it. Two models of one architecture differ by shape. A pack that matches no line is "Unknown": nothing is guessed.
+- The KV format a community row passes when the model does not take int8, in the same line, if any.
+- Nothing for the quant. It is read from the pack's tensor formats: the routed experts' gate/up type with the most bytes in `experts.layout`, else the quantized dense type with the most bytes. A new tensor type needs its label in `format_label` only when its ggml name is not how the format is written.
+- A test entry in `tests/program/model_registry_test.cpp` (the shape, and a case for any new quant rule).
+- The name in `MODELS` of `tools/check_benchmarks.py` and in [models.json](../models/models.json); `tools/test_model_registry.py` and `tools/test_model_metadata.py` fail when either differs from the table.
+
+Check a real pack with `model_registry_test PACK`, which prints the model and quant it reads.
 
 ## Fixtures, flags and loading
 
 - Benchmark token ids go in `data/bench/<arch>`. Quality is measured against a BF16 reference with the [quality suite](../precision/quality-suite.md) (`basalt-bench --quality REF.safetensors`; `--kld --kld-base FILE` runs the wikitext KLD gate).
-- Flags: `parse_flag` and `finish_flags`. A flag a model lacks is the normal unknown-argument error. Token id flags default to the pack's tokens.
+- Flags are declared in `data/flags.toml`: a flag of some models names them in `models`, a flag every model takes but a few in
+  `except`; `python3 tools/flags/gen.py` then writes the files made from the table. The parser reads the value; the adapter stores a
+  flag of its own in `apply_flag` and checks the set in `finish_flags`. A flag a model lacks is the normal unknown-argument error.
+  Token id flags default to the pack's tokens.
 - The start (`ModelAdapter::start`) runs in three steps. The model's `plan` decides and allocates everything, in the order its
   sizing depends on (weights, then what is sized from the memory left: caches, tiers, a peer's prompt stages), and queues every
   range of the file it reads in one `LoadPlan` (`basalt/core/loader.hpp`), with copies of bytes the plan itself places (a second
@@ -54,15 +86,18 @@ cards any `gpu-mode` takes), `expertsInRam`, `pack` (a Hugging Face URL, or `nul
   its bytes arrive; a tier sized before that pin leaves the VRAM the pin maps on its card free (`pin_mapping_bytes`);
   a peer's prompt stages take the shared `core::PromptStage` and its start lines (`basalt/core/prompt_stage.hpp`).
 - Conversations: `save_cells` and `restore_cells` give the RAM and disk tiers what they need.
-- Several GPUs: `ModelAdapter::gpu_modes()` states the most cards each `gpu-mode` takes (0: not run; the shared code refuses it before
-  the load, listing the modes the model runs). A mode is a hook class the loaded model derives from, like batching:
-  `model::PeerHooks` (what a peer holds, its room, what the model does with the shared deal) and `model::SplitHooks` (what each layer
-  needs and what each card has; the shared driver cuts by the shares). The model receives `GpuCards` in its `LoadRequest` and writes
-  each card's part of the start line; it never prices a mode or picks a cut. Check it with `--diag-gpu-check` and
+- Several GPUs: `ModelAdapter::gpu_modes()` states the most cards each `gpu-mode` takes (0: not run; the shared code refuses it
+  before the load, listing the modes the model runs). A mode is a hook class the loaded model derives from, like batching:
+  `model::PeerHooks` (what a peer holds, its room, what the model does with the shared deal) and `model::SplitHooks` (what each
+  layer needs and what each card has; the shared driver cuts by the shares). The model receives `GpuCards` in its `LoadRequest` and
+  writes each card's part of the start line; it never prices a mode or picks a cut. A model may price the prompt share of the second
+  card inside the mode it was given - the shared `peer_take` price, not a flag; a layout gate decides which layers are eligible at
+  all. A model whose experts are scattered across every layer has no contiguous peer block. Check it with `--diag-gpu-check` and
   `tools/gpu_identity.py` against one card ([several GPUs](multi-gpu.md)).
 - Slots in one pass through the weights: derive the session from `model::BatchSession`, write its hooks and run the batch
-  check, see [batched decoding](batching.md#adding-batching-to-a-model); then back the caches from a KV pool and return the
-  slots from `ModelAdapter::pool_slots`, see [continuous batching](continuous.md#porting-a-model).
+  check, see [batched decoding](batching.md#adding-batching-to-a-model); then back the caches from a KV pool, say so in
+  `ModelAdapter::pooled_slots` and size the batch windows from `model::batch_window_rows`, see
+  [continuous batching](continuous.md#porting-a-model).
 - A model with its own fast path derives from `serve::Runtime` and `serve::Request`; see `src/models/qwen4exp/`.
 - A dense model of GDN and gated attention layers (the Qwen3.5 family) needs only its pack read into `dense::Geometry` and
   `dense::Weights` (`include/basalt/dense/model.hpp`): the shared dense stack runs the layers, the drafters (MTP layer or DFlash

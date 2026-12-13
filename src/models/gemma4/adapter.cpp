@@ -70,39 +70,9 @@ public:
     program::GpuModes gpu_modes() const override { return {0, 0, 0}; }
     // the slots back their caches from the KV pool and pack into batch windows of kBatchRows rows
     int max_slots() const override { return kMaxSlots; }
-    int pool_slots(const program::CommonOptions& o) const override { return o.kv_pool ? kMaxSlots : 1; }
+    bool pooled_slots(const program::CommonOptions&) const override { return true; }
     // one architecture for every size: the pack's experts and layer count name it
-    const char* model_name(const core::Json& kv) const override {
-        if (kv.get("gemma4.expert_count") != nullptr) return "Gemma-4-26B-A4B";
-        const core::Json* layers = kv.get("gemma4.block_count");
-        return layers != nullptr && layers->i64() >= 60 ? "Gemma-4-31B" : "Gemma-4-12B";
-    }
-    // NVFP4 for a pack with routed experts or an NVFP4 MLP, else FP8
-    const char* community_quant(const core::Json& meta) const override {
-        const core::Json* kv = meta.get("gguf_kv");
-        if (kv != nullptr && kv->get("gemma4.expert_count") != nullptr) return "NVFP4";
-        const core::Json* tensors = meta.get("tensors");
-        const core::Json* up = tensors != nullptr ? tensors->get("blk.0.ffn_up.weight") : nullptr;
-        const core::Json* type = up != nullptr ? up->get("type") : nullptr;
-        return type != nullptr && type->is_string() && type->s == "NVFP4_PLANES" ? "NVFP4" : "FP8";
-    }
-
     // --kv: attention caches as fp16 (default) or fp8; --spec, --suffix-draft, --draft-log: the drafter's windows
-    bool parse_flag(const std::string& a, model::FlagArgs& args, program::CommonOptions& o, int&) const override {
-        if (a == "--kv") {
-            o.kv = args.next("--kv");
-        } else if (a == "--spec") {
-            o.spec = std::atoi(args.next("--spec"));
-            o.spec_given = true;
-        } else if (a == "--suffix-draft") {
-            o.suffix_draft = std::atoi(args.next("--suffix-draft"));
-        } else if (a == "--draft-log") {
-            core::diagnostics().draft_log = args.next("--draft-log");
-        } else {
-            return false;
-        }
-        return true;
-    }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         if (!o.kv.empty() && o.kv != "fp16" && o.kv != "fp8") {
             basalt::log::error("basalt gemma4", "--kv %s: the attention caches are fp16 (the default) or fp8", o.kv.c_str());
@@ -113,9 +83,6 @@ public:
         std::string err;
         const core::Json* kv = !o.model.empty() && file.open(o.model, err) && file.load_meta(err) ? file.meta().get("gguf_kv") : nullptr;
         const core::Json* n = kv ? kv->get("gemma4.assistant.draft_tokens") : nullptr;
-        const bool moe = kv != nullptr && kv->get("gemma4.expert_count") != nullptr;
-        // without the pool a pack with experts keeps at most kRows slots, each with caches of the whole context
-        if (moe && !o.kv_pool) o.batch = std::min(o.batch, kRows);
         if (!o.spec_given) o.spec = n ? std::min(kRows, (int) n->num() + 1) : 0;
         if (o.spec >= 2 && !n) {
             basalt::log::warn("basalt gemma4", "--spec %d off: the pack has no drafter", o.spec);

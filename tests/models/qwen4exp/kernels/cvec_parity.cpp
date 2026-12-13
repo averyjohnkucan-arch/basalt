@@ -5,7 +5,7 @@
 //      (fused_gr_read with apply), which is what keeps a loaded-but-off vector identical to the stock engine.
 //   4. a layer without a direction is untouched.
 
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 
 #include <cuda_runtime.h>
@@ -255,6 +255,80 @@ int main() {
             ck(cudaFree(dr), "free the stage device's buffer");
         }
         ck(cudaSetDevice(0), "back to the first device");
+    }
+
+    // ---- 6. the per-request switch: stock and steered requests in turn each get their own bits, whatever the request
+    // before them asked for
+    std::printf("per request\n");
+    {
+        k::cvec_set_enabled(true);
+        up(dR, R);
+        k::cvec_apply(dR, kLayer, T, D, nullptr, 0, nullptr, 0, false, nullptr);
+        ck(cudaDeviceSynchronize(), "steered");
+        const auto steered = down(dR, R.size());
+        for (const bool on : {true, false, true, false}) {
+            k::cvec_set_enabled(on);
+            up(dR, R);
+            k::cvec_apply(dR, kLayer, T, D, nullptr, 0, nullptr, 0, false, nullptr);
+            ck(cudaDeviceSynchronize(), "per request");
+            check(k::cvec_enabled() == on &&
+                      std::memcmp(down(dR, R.size()).data(), on ? steered.data() : R.data(), R.size() * 4) == 0,
+                  on ? "cvec=1: steered, bitwise what the last steered request got"
+                     : "cvec=0: the stock model, bitwise unchanged");
+        }
+        k::cvec_set_enabled(true);
+    }
+
+    // Even with the turn switch off, the graph must produce bo before the writer edit.
+    // Exercise both column directions and check that the adjacent layers can still fuse.
+    {
+        constexpr int width = 2048, first = 8, last = 33;
+        std::vector<float> basis(2 * width * 40, 0.0f), strength(40, 0.0f);
+        for (int l = first; l <= last; ++l) {
+            strength[l] = 1.0f;
+            basis[2 * l * width] = 1.0f;
+            basis[2 * (l + 1) * width - 1] = 1.0f;
+        }
+        if (!k::cvec_upload(basis, strength, 2, first, last, width, 4, err)) return 2;
+        std::vector<float> expected(width, 1.0f);
+        float* bo = dalloc<float>(width);
+        up(bo, expected);
+        for (int on : {0, 1}) {
+            k::cvec_set_enabled(on);
+            check(!k::cvec().writer_layer(7) && k::cvec().writer_layer(first) &&
+                  k::cvec().writer_layer(last) && !k::cvec().writer_layer(34), "writer layers are fixed at capture");
+            k::cvec_project_writer(bo, first, 1, nullptr);
+            if (on) expected.front() = expected.back() = 0;
+            check(down(bo, width) == expected, "both writer projection columns honor the turn switch");
+        }
+        ck(cudaFree(bo), "release writer buffer");
+    }
+
+    // Full-width residuals use a session-local switch. Exercise the last vector element and both switch values
+    // against the opposite global state, in single and multi-token launches.
+    {
+        constexpr size_t width = 5120, rows = 3, stride = 4 * width;
+        std::vector<float> full_dir(2 * width, 0.0f), x(rows * stride);
+        full_dir.back() = 1.0f;
+        for (float& val : x) val = nd(rng);
+        if (!k::cvec_upload(full_dir, {0.0f, 1.0f}, 0, 1, 1, width, 4, err)) return 2;
+        float* residual = dalloc<float>(x.size());
+        int* enabled = dalloc<int>(1);
+        for (int on : {0, 1}) {
+            k::cvec_set_enabled(!on);
+            up(enabled, std::vector<int>{on});
+            auto expected = x;
+            if (on)
+                for (size_t j = width - 1; j < x.size(); j += width) expected[j] = 0.0f;
+            for (size_t batch : {size_t{1}, rows}) {
+                up(residual, x);
+                for (size_t row = 0; row < rows; row += batch)
+                    k::cvec_apply(residual + row * stride, 1, batch, stride, nullptr, 0, nullptr, 0, false, nullptr, enabled);
+                check(down(residual, x.size()) == expected, "5120 columns, session switch overrides the global setting");
+            }
+        }
+        ck(cudaFree(enabled), "release switch");
+        ck(cudaFree(residual), "release residual");
     }
 
     std::printf(g_fail ? "cvec_parity: %d FAILED\n" : "cvec_parity: all passed\n", g_fail);

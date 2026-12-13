@@ -42,8 +42,8 @@ int vision(Context& context) {
         basalt::kernels::PleIoOptions pio;
         pio.mode = o.ple_io == "ram" ? basalt::kernels::PleIo::Mmap : basalt::kernels::PleIo::Direct;
         pio.lock = o.ple_io == "ram";
+        pio.reads = context.reads;   // the table in RAM is a part of the start's one pass
         pio.consts = ple_consts;
-        const auto tpl = Clock::now();
         pio.max_inflight = (uint32_t) o.ple_inflight;
         pio.cache_rows = (uint64_t) o.ple_row_cache;
         // Keep the SSD awake while rows are being asked for (PleReader::set_keepalive): some SSDs stall the first reads
@@ -55,7 +55,7 @@ int vision(Context& context) {
             pio.keepalive_window_s = 60.0;
             if (pio.mode != basalt::kernels::PleIo::Direct) pio.keepalive_ms = 0;
         }
-        if (!ple_table.open(o.model, err, pio)) {
+        if (!ple_table.open(context.srcs->ple_shard.empty() ? o.model : context.srcs->ple_shard, err, pio)) {
             return fatal_start_error(err);
         }
         // a token's sixteen rows are one hidden-wide vector: the table's row width is the model's (n_embd / 16)
@@ -75,10 +75,6 @@ int vision(Context& context) {
                                      "--ple-io ram (it then needs RAM for the table) or the model on an SSD is "
                                      "recommended", o.model.c_str(), dev.c_str());
         }
-        if (pio.lock)
-            basalt::log::info("basalt generate", "PLE table %s (--ple-io ram) in %.1f s",
-                         ple_table.locked() ? "locked in RAM" : "loaded (not locked)",
-                         std::chrono::duration<double>(Clock::now() - tpl).count());
         if (pio.keepalive_ms > 0)
             basalt::log::info("basalt generate", "the SSD is kept awake while rows are read: one page of the table after "
                                  "%.0f ms without a read, until %.0f s after the last request ", pio.keepalive_ms, pio.keepalive_window_s);
@@ -163,6 +159,10 @@ int vision(Context& context) {
             return 1;
         }
         mp.release();
+        if (o.qwen_vision_resident && !vis_enc.keep_weights_on_device(verr)) {
+            basalt::log::error("basalt", "resident GPU vision: %s", verr.c_str());
+            return 1;
+        }
         void* tmp = nullptr;
         const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
         if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
@@ -182,7 +182,10 @@ int vision(Context& context) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;
         }
-        basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
+        if (o.qwen_vision_resident)
+            basalt::log::info("basalt serve", "physical CUDA0 vision weights: %llu bytes, image scratch up to %.2f GiB",
+                              (unsigned long long) vis_enc.weights_bytes(), (double) tmp_bytes / 1073741824.0);
+        else basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
                              "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
                      (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
                      std::chrono::duration<double>(Clock::now() - t0).count());

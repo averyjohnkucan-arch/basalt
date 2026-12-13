@@ -1,10 +1,16 @@
+#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
+#include "basalt/core/loader.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
+#include <cuda_runtime.h>
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+#include "basalt/models/qwen4exp/decode/dmtp.hpp"
 
 namespace basalt::models::qwen4exp::generate {
+
 
 int weights(Context& context) {
     auto& o = *context.o;
@@ -22,7 +28,7 @@ int weights(Context& context) {
     // and every expert (what the RAM and VRAM checks below weigh; the start's total is what its pass places).
     uint64_t model_bytes = 0, expert_total_bytes = 0, cuda0_fixed_bytes = 0;   // the latter: all but the cache fill
     for (int64_t l = 0; l < g.n_layers; ++l)
-        expert_total_bytes += (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l);
+        expert_total_bytes += basalt::kernels::cpu::expert_layout().layer_total_bytes(l);
     // The default expert mode copies every expert into RAM and keeps it there, so a machine that cannot hold them
     // would swap until it froze.  Refuse before anything is allocated.  (A shared arena may already be in RAM.)
     if (!o.mmap_experts && o.shared_expert_arena.empty()) {
@@ -36,12 +42,15 @@ int weights(Context& context) {
             return 1;
         }
     }
+    // CUDA0's int8 projections: those of its layers (a layer split: those before the first stage's) and any outside a layer
+    const DenseI8& dense_i8 = *context.dense_i8;
+    const int64_t i8_hi = multi_gpu ? (*context.split_at)[0] : g.n_layers;
     uint64_t dense_bytes = 0, mtp_bytes = 0, head_bytes = 0;
     std::set<std::string> index_names;
     for_each_index_name(pack_files.index, [&](const std::string& n) { index_names.insert(n); });
     const bool planned =
         basalt::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, dense_bytes, err) &&
-        basalt::core::NativeHead::plan_bytes(o.native_shards, head_bytes, err) &&
+        basalt::core::NativeHead::plan_bytes(o.native_shards, *context.model_file, head_bytes, err) &&
         (o.mtp.empty() || o.spec < 2 ||
          basalt::core::MtpDrafter::plan_bytes(basalt::core::MtpFiles::from(srcs),
                                               basalt::core::MtpDrafter::draft_geometry(basalt::core::MtpFiles::from(srcs), g),
@@ -49,19 +58,40 @@ int weights(Context& context) {
     uint64_t df_bytes = 0;
     if (planned && !o.dflash2.empty() && o.spec >= 2) {
         basalt::core::Dflash2Config dc;
-        if (!basalt::core::Dflash2Config::from_meta(context.model_file->meta(), g, srcs.dflash2.bytes, dc, err)) {
+        const auto& metadata = srcs.external_draft_meta ? *srcs.external_draft_meta : context.model_file->meta();
+        if (!basalt::core::Dflash2Config::from_meta(metadata, g, srcs.dflash2.bytes, dc, err)) {
             basalt::log::error("basalt generate", "%s", err.c_str());
             return 1;
         }
-        df_bytes = basalt::core::Dflash2Drafter::plan_bytes(dc, g, std::max(o.batch, 1), srcs.dflash2.bytes, head_bytes,
-                                                              basalt::core::dflash2_weights_of(o.dflash2_weights));
+        df_bytes = basalt::core::Dflash2Drafter::plan_bytes(dc, g, std::max(o.batch, 1),
+                                                            basalt::models::qwen4exp::window_rows(o), srcs.dflash2.bytes,
+                                                            head_bytes);
+    }
+    // the DMTP drafter's bytes: the full-attention rings hold the context ceiling, capped at 262144 cells (v1)
+    uint64_t dm_bytes = 0;
+    if (planned && !o.dmtp.empty() && o.spec >= 2) {
+        basalt::core::DmtpConfig dc;
+        if (!basalt::core::DmtpConfig::from_meta(context.model_file->meta(), g, srcs.dmtp.bytes, dc, err)) {
+            basalt::log::error("basalt generate", "%s", err.c_str());
+            return 1;
+        }
+        dm_bytes = basalt::core::DmtpDrafter::plan_bytes(dc, g, std::max(o.batch, 1), srcs.dmtp.bytes, head_bytes,
+                                                         std::min(o.max_context, (int64_t) 262144),
+                                                         basalt::core::dmtp_weights_of(o.dmtp_weights));
     }
     if (planned) {
         // a layer split loads each stage's layers (the dense bytes partition) and the drafter's own copy of the head
         const bool draft_head = multi_gpu && !o.mtp.empty() && o.spec >= 2;
+        context.cuda0_post_sessions_bytes =
+            mtp_bytes + (multi_gpu ? (draft_head ? head_bytes : 0) : head_bytes) + df_bytes + dm_bytes;
         cuda0_fixed_bytes = pool_bytes + dense_bytes + head_bytes + (draft_head ? head_bytes : 0) + mtp_bytes + df_bytes +
+                            dm_bytes +
+                            dense_i8.bytes(0, i8_hi, true) +
                             basalt::core::Verifier::hc8_plan_bytes(
-                                [&](const std::string& n) { return index_names.count(n) > 0; }, g);
+                                [&](const std::string& n) {
+                                    return basalt::core::hc_fp8_loaded() ? n.rfind("blk.", 0) != 0 || std::atoll(n.c_str() + 4) < i8_hi
+                                                           : index_names.count(n) > 0;
+                                }, g);
         model_bytes = cuda0_fixed_bytes + expert_total_bytes;
     } else {
         basalt::log::warn("basalt generate", "the model's size not computed: %s", err.c_str());
@@ -92,13 +122,29 @@ int weights(Context& context) {
     if (!wt.load(pack_files, arena, pool_bytes, err, skip.empty() ? nullptr : &skip, true, context.reads)) {
         return fatal_start_error(err);
     }
+    if (!srcs.expert_planes.empty()) {
+        for (const auto& [name, w] : wt.all()) {
+            const int kind = (int) w.kind;
+            if (kind != kernels::kGgufQ8Operand && kind != kernels::kGgufRouterOperand) continue;
+            int layer = -1;
+            std::string role = name;
+            if (name.starts_with("blk.")) {
+                layer = std::stoi(name.substr(4));
+                role = name.substr(name.find('.', 4) + 1);
+            }
+            const void* compute = nullptr;
+            if (!kernels::gguf_operand(layer, role, kind, w.data, w.elements, compute, err) ||
+                !wt.bind_compute_operand(name, compute))
+                return fatal_start_error(err);
+        }
+    }
+    // the 2048-wide shape's hyper-connection down and up matrices: the pack's FP8 copies, their only form
+    if (basalt::core::hc_fp8_loaded() && !basalt::core::hc_fp8_place(wt, 0, i8_hi, nullptr, *context.reads, err))
+        return fatal_start_error(err);
     // every tensor's shape and engine form against what the kernels read (skipped rows keep their metadata)
     if (!basalt::core::check_all(wt, g, err)) {
         return fatal_start_error(o.model + ": " + err);
     }
-    basalt::log::info("basalt generate", "%llu MiB of weights from %s laid out in %.1f s (%zu tensors "
-                         "skipped: served from the source tensors)",
-                 (unsigned long long) (pool_bytes >> 20), o.model.c_str(), load_s(), skip.size());
     if (!hc8_names.empty()) {
         // the matrices held only as 8-bit copies are registered from the model file's table
         for (const std::string& n : hc8_names) {
@@ -131,6 +177,30 @@ int weights(Context& context) {
                      native_dense.tensor_count(), (double) native_dense.weight_bytes() / (1024.0 * 1024.0), load_s());
     }
 
+    // the projections' int8 form (meta.dense_i8): per tensor int8 codes [out][in] and FP32 row scales [out], CUDA0's
+    // layers' read into one block of VRAM
+    if (!dense_i8.empty()) {
+        const uint64_t bytes = dense_i8.bytes(0, i8_hi, true);
+        void* block = nullptr;
+        if (bytes > 0 && cudaMalloc(&block, bytes) != cudaSuccess) {
+            basalt::log::error("basalt generate", "dense_i8: no room for %.0f MiB of int8 projections", (double) bytes / 1048576.0);
+            return 1;
+        }
+        // the int8-row matrices' shared activation scratch (WeightRef::native_q8_1), as wide as the widest input
+        void* i8_q8_1 = nullptr;
+        if (cudaMalloc(&i8_q8_1, basalt::kernels::native_q8_1_bytes(8192)) != cudaSuccess) {
+            basalt::log::error("basalt generate", "dense_i8: no room for the activation scratch");
+            return 1;
+        }
+        int dev = 0;
+        cudaGetDevice(&dev);
+        if (!dense_i8.place(*context.model_file, wt, (uint8_t*) block, 0, i8_hi, true, dev, i8_q8_1, *context.reads, err)) {
+            basalt::log::error("basalt generate", "%s", err.c_str());
+            return 1;
+        }
+        basalt::log::info("basalt generate", "dense_i8: %.0f MiB of int8 projections", (double) bytes / 1048576.0);
+    }
+
     // The fused hyper-connection read needs the layout where R lags by one pending write; the per-stage measurement
     // needs the unfused layout of R.
     basalt::core::layer_set_fused_gr(!o.gpu_stages && !o.stage_timing);
@@ -157,9 +227,10 @@ int weights(Context& context) {
     }
     // before session_init: every graph captured from here on has the vector's kernels where it applies
     std::string cvec_summary = "0";
-    if (!o.cvec_files.empty()) {
+    if (!o.control_vector.files.empty()) {
         std::string ce;
-        if (!cli::load_control_vectors(o, g, cvec_summary, ce)) {
+        if (!basalt::model::load_control_vectors(o.control_vector, g.n_layers, g.n_embd, g.hc,
+                                                "qwen4exp", /*strict=*/false, cvec_summary, ce)) {
             basalt::log::error("basalt generate", "control vector: %s", ce.c_str());
             return 2;
         }

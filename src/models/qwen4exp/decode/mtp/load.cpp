@@ -1,6 +1,8 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include <fstream>
+#include <sstream>
 
 namespace basalt::core {
 
@@ -24,6 +26,36 @@ bool mapped(size_t bytes, void** h, void** d) {
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
 
+bool read_qwen_vocab(const std::string& path, std::vector<int32_t>& ids, std::string& err) {
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input, line) || line.find("n_vocab=248320") == std::string::npos) {
+        err = "mtp: cannot identify the published Qwen4 vocabulary in " + path;
+        return false;
+    }
+    std::vector<bool> seen(248320);
+    while (std::getline(input, line)) {
+        if (line.empty() || line.front() == '#') continue;
+        std::istringstream row(line);
+        int32_t token = 0;
+        while (row >> token) {
+            if (token < 0 || token >= (int32_t) seen.size() || seen[token]) {
+                err = "mtp: duplicate or out-of-range token in " + path;
+                return false;
+            }
+            seen[token] = true;
+            ids.push_back(token);
+        }
+        if (!row.eof()) { err = "mtp: invalid token id in " + path; return false; }
+    }
+    if (!input.eof() || ids.size() != 106056) {
+        err = "mtp: incomplete published Qwen4 draft vocabulary in " + path;
+        return false;
+    }
+    basalt::log::info("basalt mtp", "published text vocabulary: %zu original token ids", ids.size());
+    return true;
+}
+
 }  // namespace
 
 bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionState& ss, int max_t, LoadPlan& plan, std::string& err,
@@ -33,7 +65,17 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     ss_ = &ss;
     if (ple_ss_ == nullptr) ple_ss_ = &ss;
     max_t_ = max_t;
-    draft_vocab_ = files.draft_vocab;
+    draft_ids_.clear();
+    external_qwen_vocab_ = files.draft_vocab.empty() && !files.vocab_text.empty();
+    if (!files.draft_vocab.empty()) {
+        std::vector<uint8_t> raw;
+        if (!read_file(files.draft_vocab, raw) || raw.empty() || raw.size() % sizeof(int32_t) != 0) {
+            err = "mtp: the embedded draft vocabulary is unreadable";
+            return false;
+        }
+        draft_ids_.resize(raw.size() / sizeof(int32_t));
+        std::memcpy(draft_ids_.data(), raw.data(), raw.size());
+    } else if (external_qwen_vocab_ && !read_qwen_vocab(files.vocab_text, draft_ids_, err)) return false;
     if (max_t < 1 || max_t > kMtpChainMax) { err = "mtp: max_t out of range"; return false; }
     // the two reads below are the whole "drafter files" cost; reported apart from the rest of the stage
     const auto t_files = std::chrono::steady_clock::now();
@@ -46,7 +88,8 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         const uint64_t dense_in = files.dense.size();
         uint64_t dense_size = dense_in;
         std::vector<uint64_t> from;   // each tensor's offset in the file's dense section, before it is re-placed
-        if (basalt::kernels::hc8_only()) {   // the hyper-connection matrices as 8-bit copies only: out of the blob
+        const bool hc8_out = basalt::kernels::hc8_only() && !hc_fp8_loaded();
+        if (hc8_out) {   // the hyper-connection matrices as 8-bit copies only: out of the blob
             uint64_t kept = 0, staged = 0;
             for (Tensor& t : tensors_) {
                 if (t.off + t.bytes > dense_in) { err = "mtp: the dense index names bytes past the dense section: " + t.name; return false; }
@@ -75,7 +118,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
                   (info == cudaSuccess ? std::to_string(free_bytes >> 20) + " MiB" : "unknown");
             return false;
         }
-        if (basalt::kernels::hc8_only()) {
+        if (hc8_out) {
             (void) cudaMemset(dense_, 0, (size_t) dense_size);   // the gaps between the matrices read as zero
             for (size_t i = 0; i < tensors_.size(); ++i) {
                 if (is_hc8_matrix(tensors_[i])) continue;
@@ -199,6 +242,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         } else {
             store_arena_.assign((size_t) n_stores_ + 1, nullptr);
             store_hi_.assign((size_t) n_stores_ + 1, 0);
+            store_lo_.assign((size_t) n_stores_ + 1, 0);
             store_pages_.assign((size_t) n_stores_ + 1, st_.n_pages);
             const int64_t ps0 = shapes_of(g).page_size;
             for (size_t id = 0; id < store_cells_.size() && (int) id < n_stores_; ++id)
@@ -223,12 +267,8 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
             }
         }
     }
-    uint64_t draft_kv_max = draft_kv_bytes;
-    if (st_.kv_arena != nullptr) {   // the elastic working K/V: what is backed now, and what the whole context takes
-        draft_kv_bytes += st_.kv_arena->mapped_bytes();
-        draft_kv_max += st_.kv_arena->bytes_for(st_.kv_arena->max_cells());
-    }
-    LoadProgress::kv(LoadProgress::cuda(device_), draft_kv_bytes, max_cells, "draft", draft_kv_max);
+    if (st_.kv_arena != nullptr) draft_kv_bytes += st_.kv_arena->mapped_bytes();   // the elastic working K/V: what is backed now
+    LoadProgress::kv(LoadProgress::cuda(device_), draft_kv_bytes, max_cells, "draft");
 
     // ---- buffers
     window_ = (window > 0 && window < max_cells) ? window : 0;
@@ -240,12 +280,12 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     bool ok = mapped(T * 4 + 64, (void**) &h_tok_, (void**) &m_tok_) &&
               mapped(R2 * 4 * 4 + 64, (void**) &h_step_, (void**) &m_step_) &&
               mapped(R2 * NH * 4 + 64, (void**) &h_pos_, (void**) &m_pos_) &&
-              mapped(64, (void**) &h_row_, (void**) &m_row_) &&
+              mapped(256, (void**) &h_row_, (void**) &m_row_) &&
               mapped(T * 4 + 64, (void**) &h_out_, (void**) &m_out_) &&
               mapped(T * 4 + 64, (void**) &h_prob_, (void**) &m_prob_);
     if (!ok) { err = "mtp: mapped staging failed"; return false; }
     auto carve = [&](Bump& b) {
-        tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(R2 * 4); pos_ = b.take<int32_t>(R2 * NH); row_ = b.take<int32_t>(4);
+        tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(R2 * 4); pos_ = b.take<int32_t>(R2 * NH); row_ = b.take<int32_t>(4 + kDraftRuleWords);
         ident_ = b.take<int32_t>(T * (uint64_t) cap_);
         Rin_ = b.take<float>(T * HC * N); R_ = b.take<float>(T * HC * N);
         emb_ = b.take<float>(T * N); en_ = b.take<float>(T * N); e2_ = b.take<float>(T * N);
@@ -263,6 +303,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         logits_ = b.take<float>(T * (uint64_t) g.n_expert); w_ = b.take<float>(T * K); ids_ = b.take<int32_t>(T * K);
         shared_ = b.take<float>(T * N); parts_ = b.take<float>(T * K * N); y_ = b.take<float>(T * N);
         sample_ = b.take<float>(T * N);
+        draft_h_ = b.take<float>(N);
         hit_slot_ = b.take<int32_t>(T * K); hit_dst_ = b.take<int32_t>(T * K); hit_count_ = b.take<int32_t>(4);
         grp_ptr_ = b.take<unsigned long long>(T * K); grp_start_ = b.take<int32_t>(T * K + 1);
         grp_counts_ = b.take<int32_t>(4);
@@ -316,16 +357,33 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         return false;
     }
     {
-        if (basalt::kernels::hc8_enabled()) {   // the draft layer's reads on 8-bit copies too
+        if (hc_fp8_loaded()) {   // the 2048-wide shape: the down and up matrices are the pack's FP8 rows (their only form)
+            const int LR = (int) g.hc_lr, D = (int) (g.hc * g.n_embd);
+            for (const char* p : {"attn_hyper_connection.", "mlp_hyper_connection.", "hyper_connection_mixer."})
+                for (const auto& [m, rows, cols] : {std::make_tuple("input_mix_weight_down.weight", LR, D),
+                                                    std::make_tuple("input_mix_weight_up.weight", D, LR)}) {
+                    Tensor t;
+                    t.name = std::string(p) + m;
+                    t.kind = "fp8";
+                    t.rows = rows;
+                    t.cols = cols;
+                    t.dev = hc_fp8_draft("mtp." + t.name, rows, cols, plan);
+                    if (t.dev == nullptr) { err = "mtp: no FP8 copy of " + t.name + " (the pack's hc_fp8 section)"; return false; }
+                    tensors_.push_back(t);
+                }
+        } else if (basalt::kernels::hc8_enabled()) {   // the draft layer's reads on 8-bit copies too
             const int LR = (int) g.hc_lr, D = (int) (g.hc * g.n_embd), HCn = (int) g.hc;
             for (const char* p : {"attn_hyper_connection.", "mlp_hyper_connection.", "hyper_connection_mixer."}) {
                 const std::string s(p);
                 // the copies of the matrices the blob still holds in bf16, from the model file's table
                 auto prepare = [&](const std::string& n, int rows, int cols) {
                     const uint16_t* w = bf16(n.c_str());
-                    if (w == nullptr || hc8_table_adopt("mtp." + n, w, rows, cols, plan) != nullptr) return true;
-                    err = "mtp: no 8-bit copy of " + n;
-                    return false;
+                    if (w == nullptr) return true;
+                    if (hc8_table_adopt("mtp." + n, w, rows, cols, plan) == nullptr) {
+                        err = "mtp: no 8-bit copy of " + n;
+                        return false;
+                    }
+                    return true;
                 };
                 if (!prepare(s + "input_mix_weight_down.weight", LR, D) || !prepare(s + "input_mix_weight_up.weight", D, LR) ||
                     !prepare(s + "block_inject_weight.weight", HCn, D))

@@ -165,9 +165,6 @@ bool moe_layer(const WeightTable& tables, const ModelGeometry& g, int64_t layer,
 /// rung, so a host that sees it knows `h_x_f`/`h_ids`/`h_weights` are in place.
 bool moe_route(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t k, const MoEBuffers& b,
                const float* x, void* stream, std::string& err, const Doorbell* db = nullptr);
-/// The verify window's n tokens routed at once (see layer.cpp); bitwise per token what `moe_route` gives.
-bool moe_route_window(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t k, const MoEBuffers& b,
-                      const float* x, float* logits, int32_t* ids, float* weights, int n, void* stream, std::string& err);
 
 /// The finishing half: the shared expert and the combination.
 ///
@@ -200,6 +197,7 @@ void layer_set_shared_early(bool enabled);
 /// shorter than the sequence would have `rope_neox_apply` read past it, which is a wrong rotation rather than a
 /// fault.
 struct QsaState {
+    void* hybrid_host = nullptr;     ///< Owned mapped K8V4 arrays when pooled index keys stay on CUDA.
     uint16_t* k_pool = nullptr;      ///< [page][kv_head][page_size][head_dim] fp16 (null in INT8 mode)
     uint16_t* v_pool = nullptr;
     /// INT8 KV (qsa_set_kv_int8). Codes [page][kv_head][page_size][head_dim], one FP16 scale per 64.
@@ -208,7 +206,7 @@ struct QsaState {
     int8_t* v_q = nullptr;
     uint16_t* k_scale = nullptr;
     uint16_t* v_scale = nullptr;
-    /// Q4_0 / NVFP4 KV with Walsh-Hadamard rotation (qsa_set_kv_q4 / qsa_set_kv_fp4, kv_q4.hpp): 144 B per cell and head
+    /// NVFP4 KV with Walsh-Hadamard rotation (qsa_set_kv_fp4, kv_q4.hpp): 144 B per cell and head
     bool kv_q4 = false;
     bool kv_fp4 = false;
     uint8_t* k_q4 = nullptr;
@@ -223,7 +221,7 @@ struct QsaState {
     uint8_t* k_q80 = nullptr;        ///< Q8_0 K blocks [page][kv_head][page_size][head_dim / 32 * 34]
     uint8_t* v_q51 = nullptr;        ///< Q5_1 V blocks [page][kv_head][page_size][head_dim / 32 * 24]
     /// K and V go through kv_q4.hpp's Walsh-Hadamard rotation before they are stored, the queries too, the output
-    /// back: for Q4_0, and for k8v5
+    /// back: for NVFP4, and for k8v5
     bool kv_rot = false;
     int32_t* page_table = nullptr;   ///< (n_pages,) logical page -> physical page (-1: not resident, streamed)
     /// The elastic KV (qsa_set_kv_elastic): the pool arrays above live in this arena's ranges, and only its first
@@ -249,7 +247,8 @@ struct QsaState {
 
     float* idx_tail = nullptr;       ///< (idx_block - 1, idx_dim): the raw tail of the block being filled
     float* idx_dead = nullptr;       ///< (idx_dim,): the spare slot's key, CONSTANT for the sequence
-    float* idx_pooled = nullptr;     ///< (max_cells/idx_block + 2, idx_dim)
+    float* idx_pooled = nullptr;     ///< (max_cells/idx_block + 2) rows of idx_dim, `idx_pooled_stride` floats apart
+    int64_t idx_pooled_stride = 0;   ///< idx_dim: the state's own rows; layers x idx_dim: a session's layers interleaved
     int32_t* idx_block_pos = nullptr;
 
     float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64
@@ -277,10 +276,25 @@ struct QsaState {
     void* host_pinned = nullptr;     ///< pinned backing for `host` pools (kv_mode != 0)
 };
 
+/// The state's K/V format as the `kv_mode` codes of the attention kernels (`kernels/qsa_dec_attn_body_verify.inc`'s
+/// `kv_mode_of`): 0 FP16, 1 INT8, 6 NVFP4, 7 K8V5.
+inline int qsa_kv_mode_code(const QsaState& st) {
+    if (st.kv_k8v5) return 7;
+    if (st.kv_q4) return 6;
+    return st.kv_int8 ? 1 : 0;
+}
+
 /// The RoPE cos/sin table (max_cells x n_rot/2 x 2 floats) is identical in every QSA layer.  `with_rope = false` sizes a
 /// state that borrows it; `share_rope` points `st` at another state's table instead of building a copy (the session
 /// builds it once, in the first QSA layer).
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, int64_t ring_cells = 0);
+uint64_t qsa_cache_payload_bytes(const ModelGeometry& g, const QsaState& st);
+struct QsaHostParts {
+    bool keys = false, scales = false, values = false;
+};
+/// The original K8 codes, FP16 scales and Q4 values have independently addressed arrays.
+uint64_t qsa_hybrid_host_bytes(const ModelGeometry& g, int64_t cells, QsaHostParts parts);
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true,
+                         int64_t ring_cells = 0, QsaHostParts parts = {});
 /// KV streaming: keep `cells` cells of each QSA layer in VRAM and the rest in pinned host memory (0: all in VRAM,
 /// the default). Set before sizing and initializing the session; a context that fits in `cells` is not streamed.
 /// Also puts the MTP drafter's K/V in a ring of its window (`ring_cells` of qsa_state_bytes/init; -1 forces a fully
@@ -313,14 +327,16 @@ struct QsaKvGroup {
     std::vector<uint64_t> page_bytes;   ///< the arrays' page bytes, one entry for every group of equal size
     std::vector<int64_t> taken;         ///< tenants taken so far per group
     bool refused = false;               ///< the format does not interleave: states keep their own ranges
+    /// The arena's array of every layer's pooled indexer keys, row-interleaved (row r of tenant t at (r * layers + t) rows),
+    /// when a page holds one pooled row; -1: each state keeps its pooled keys in its own range.
+    int pooled = -1;
+    int64_t pooled_taken = 0;           ///< pooled tenants taken so far
 };
 void qsa_set_kv_group(QsaKvGroup* group);
 int64_t qsa_kv_elastic();
 /// Frees a state's elastic KV (no-op without one).
 void qsa_state_release(QsaState& st);
 bool qsa_kv_int8();
-/// Store K/V as Q4_0 after a Hadamard rotation (`--kv q4_0`): 576 B per cell, vs 1,056 in INT8.
-void qsa_set_kv_q4(bool enabled);
 /// Store K/V as NVFP4 (E2M1 + E4M3/16) after a Hadamard rotation (`--kv nvfp4`): 576 B per cell.
 void qsa_set_kv_fp4(bool enabled);
 /// Hybrid K8V4 (`--kv k8v4`): K in INT8, V in rotated Q4_0 - 816 B per cell. Not with --kv-resident.
@@ -343,7 +359,7 @@ inline int qsa_kv_format(const QsaState& st) {
                       : basalt::kernels::kKvF16;
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
-                        const QsaState* share_rope = nullptr, int64_t ring_cells = 0);
+                        const QsaState* share_rope = nullptr, int64_t ring_cells = 0, QsaHostParts parts = {});
 /// KV streaming: the pools a reader sees (the VRAM slots) and, when streamed, make the selection's blocks resident.
 basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,

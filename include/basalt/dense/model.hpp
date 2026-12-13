@@ -9,10 +9,12 @@
 // through llama.cpp's MMQ on int8 tensor cores.  An NVFP4 matrix's fp32 tensor scale is applied after its product.
 #pragma once
 
+#include "basalt/model/batch_rows.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/gdn_window.hpp"
+#include "basalt/kernels/window_gemm.hpp"
 #include "basalt/model/adapter.hpp"
 
 #include <cstdint>
@@ -22,9 +24,16 @@
 
 namespace basalt::dense {
 
-// rows a batch window (several sessions' windows) holds: two of the window products' groups (wgemm::kRows), so many sessions'
-// windows share one read of the weights
+// the most rows a batch window (several sessions' windows) holds: two of the window products' groups (wgemm::kRows), so
+// many sessions' windows share one read of the weights; a start holds window_rows(sessions) of them
 constexpr int kBatch = 128;
+constexpr int kWindow = 32;   // rows one session's decode window holds
+/// The rows a batch window of `sessions` sessions holds (model::batch_window_rows): every session's window side by side, at
+/// most kBatch, in whole groups of the window products.
+constexpr int window_rows(int sessions) {
+    return (model::batch_window_rows(sessions, kWindow, kBatch) + kernels::wgemm::kRows - 1) / kernels::wgemm::kRows *
+           kernels::wgemm::kRows;
+}
 
 enum class Mixer { Gdn, Attention };
 
@@ -128,6 +137,7 @@ struct Options {
     Drafter drafter = Drafter::None;    ///< which one
     uint64_t host_embedding_bytes = 0;  ///< the token embedding the adapter keeps in page-locked RAM (a row lookup per token)
     uint64_t gpu_weight_bytes = 0;      ///< the weights the adapter put on the main card (its "GiB on the GPU" load figure, no KV cache)
+    std::vector<uint64_t> layer_bytes;  ///< each layer's weight bytes in the pack (the server's weight map; empty: none)
     bool vision = false;                ///< requests may carry images
     bool kv_int8 = false;               ///< the attention layers' K/V as int8 codes with a scale per 64 values
     bool kv_fp4 = false;                ///< with kv_int8: NVFP4 codes in those buffers instead (kernels::KvInt8::fp4)
@@ -144,6 +154,8 @@ struct Options {
     /// pool on the card as its conversation grows (core::ElasticArray over the whole context, core::KvPool), so a session
     /// costs its recurrent state and small buffers alone until it holds cells. One card, every cell on it.
     bool kv_pool = false;
+    /// With the KV pool: --kv-pool full|N, the KV held from start as a floor (core/kv_floor.hpp; 0: none, the pool is elastic).
+    int64_t kv_floor = 0;
     /// The layers this card holds and runs, [layer_begin, layer_end) (layer_end 0: to the last); its sessions keep the cells
     /// and recurrent state of those layers only.
     int layer_begin = 0, layer_end = 0;
@@ -167,13 +179,16 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
 bool attach_drafter(Model& m, std::string& err);
 std::unique_ptr<model::ModelSession> make_session(Model& m, std::string& err);
 /// With the KV pool, once every session is made: the prompt workspaces placed, then the pool sized from the device memory
-/// left past `reserve` bytes and the spare the batch windows' graphs take; it holds one session of the whole context or
-/// fails. Without it nothing.
-bool size_kv_pool(Model& m, uint64_t reserve, std::string& err);
-/// With the KV pool: whether one more session (its device memory outside the pool) still leaves the pool one conversation
-/// of the whole context (true without). Sessions cost the pool nothing idle: running ones are admitted by its pages, and the
-/// newest give way to a conversation the pool cannot otherwise hold (preemption).
-bool room_for_session(Model& m, uint64_t reserve);
+/// left past `reserve` bytes and the spare the batch windows' graphs take; it holds one session of the whole context and the
+/// floor --kv-pool asks for the slots asked, or fails (core::kv_pool_start_refusal: the floor's refusal names the largest count
+/// this start holds). Without it nothing.
+bool size_kv_pool(Model& m, uint64_t reserve, const model::ModelSession& first, std::string& err);
+/// With the KV pool: whether one more session (its device memory outside the pool) still leaves the pool one conversation of
+/// the whole context on `first`, the first session (true without). A floor (--kv-pool full|N) is not counted: it is sized for
+/// the slots asked and refused in size_kv_pool, so a refused start and one with the count it names make the same slots. Sessions
+/// cost the pool nothing idle: running ones are admitted by its pages, and the newest give way to a conversation the pool
+/// cannot otherwise hold (preemption).
+bool room_for_session(Model& m, uint64_t reserve, const model::ModelSession& first);
 /// Layers a prompt split's card may hold (the last ones): the most its share's cut puts there.
 constexpr int kPromptSplitLayers = 20;
 /// The prompt split: CUDA device `dev` reads layers [l_min, n_layers) of long prompts' chunks while the main card reads the
@@ -208,8 +223,9 @@ uint64_t session_bytes(const Geometry& g, int64_t max_context, bool mtp, int kv 
 uint64_t session_layer_bytes(const Geometry& g, int il, int64_t max_context, int kv, int64_t kv_resident);
 /// Page-locked host bytes one session's streamed K/V takes (0 without streaming).
 uint64_t session_host_bytes(const Geometry& g, int64_t max_context, int kv, int64_t kv_resident);
-/// Device bytes the model's shared scratch takes (with streaming, the VRAM copy a prompt chunk reads one layer's far cells from).
-uint64_t shared_bytes(const Geometry& g, int64_t max_context, int kv = 0, int64_t kv_resident = 0);
+/// Device bytes the model's shared scratch takes for `sessions` sessions (with streaming, the VRAM copy a prompt chunk reads
+/// one layer's far cells from).
+uint64_t shared_bytes(const Geometry& g, int64_t max_context, int sessions, int kv = 0, int64_t kv_resident = 0);
 /// Device bytes a session's block drafter keeps (its context ring and its window rows); 0 without one.
 uint64_t block_session_bytes(const Geometry& g, const BlockDrafter& bd);
 /// What a two-card layer split divides for `o` (its sessions, context and drafter): per layer its weights (`layer_weights`)

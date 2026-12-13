@@ -14,6 +14,10 @@
 #include "basalt/program/qwen_forms.hpp"
 #include "basalt/core/elastic_kv.hpp"
 
+#ifdef BASALT_QWEN4EXP_HAS_KERNEL_STACK
+#include "qwen4exp_kernel_stack.hpp"
+#endif
+
 namespace basalt::models::qwen4exp {
 namespace {
 
@@ -22,6 +26,7 @@ constexpr const char* kPrefix = "qwen4exp.";
 class Adapter final : public model::ModelAdapter {
 public:
     const char* arch() const override { return "qwen4exp"; }
+    bool accepts_raw_gguf() const override { return true; }
 
     std::string validate(const GgufFile& g) const override { return validate_meta(g); }
 
@@ -35,16 +40,21 @@ public:
     // The slots are state slots while the K/V backs from the elastic KV (the expert cache's tail gives way to cells as a
     // conversation grows): every slot costs its recurrent state and its first cells, and the cache is sized for one
     // conversation of the whole context.  A start whose K/V is not elastic (a layer split, --kv-resident, --vram-elastic,
-    // or a context the elastic base covers) holds every slot's cells whole: one slot, --max-running N for more.
-    int pool_slots(const program::CommonOptions& o) const override {
+    // or a context the elastic base covers) holds every slot's cells whole.
+    bool pooled_slots(const program::CommonOptions& o) const override {
         const size_t gb = o.gpu_mode.find_first_not_of(" \t"), ge = o.gpu_mode.find_last_not_of(" \t");
         const bool split = gb != std::string::npos && o.gpu_mode.compare(gb, ge - gb + 1, "split") == 0;   // (--gpu-mode, as given)
-        const bool elastic = !split && o.kv_resident == 0 && !static_cast<const Options&>(o).vram_elastic &&
+        const bool elastic = !o.preallocate_kv && !split && o.kv_resident == 0 && !static_cast<const Options&>(o).vram_elastic &&
                              o.max_context > core::kElasticKvBaseBatch;
-        return elastic ? kernels::kMaxBatchSlots : 1;
+        return elastic;
     }
     // the prompt path lends the expert cache's tail and the CPU pool, which the windows use: a read owns the card
     bool reads_beside(const program::CommonOptions&) const override { return false; }
+    // the prompt path's Gemm handles (prefill/gemm.cu) and the image encoder's set their workspace after their stream
+    bool blas_own_workspaces() const override { return true; }
+#ifdef BASALT_QWEN4EXP_HAS_KERNEL_STACK
+    size_t kernel_stack_limit_bytes() const override { return kKernelStackLimitBytes; }
+#endif
 
     // peer: the main card, kDmMaxX peers with their own rings and one more; split: one stage per card (SplitDrive)
     program::GpuModes gpu_modes() const override { return {kernels::kDmMaxX + 2, engine_local::SplitDrive::kMax, 0, true}; }
@@ -54,18 +64,6 @@ public:
     int quality_window() const override { return 0; }
 
     // Qwen4-35B-A3B is the 2048-wide shape with routed experts
-    const char* model_name(const core::Json& kv) const override {
-        const core::Json* w = kv.get("qwen4exp.embedding_length");
-        return w != nullptr && w->i64() == 2048 && kv.get("qwen4exp.expert_count") != nullptr ? "Qwen4-35B-A3B" : "Qwen3.8-Flash-Next";
-    }
-
-    // Qwen4-35B-A3B packs round the routed experts to NVFP4 (converted from BF16, RadixArk's NVFP4 or Qwen's FP8) and are
-    // often named without a format word
-    const char* community_quant(const core::Json& meta) const override {
-        const core::Json* kv = meta.get("gguf_kv");
-        return kv != nullptr && std::string(model_name(*kv)) == "Qwen4-35B-A3B" ? "NVFP4" : "";
-    }
-
     std::vector<model::SideTableSpec> side_tables(const model::ModelDesc&) const override {
         return {{model::SideTableSpec::Kind::Ple, "per_layer_token_embd.weight", 0, 0}};
     }
@@ -83,8 +81,9 @@ public:
     program::grammar::ToolForm tool_form() const override { return program::qwen_tool_form(); }
 
     std::unique_ptr<program::CommonOptions> make_options() const override { return std::make_unique<Options>(); }
-    bool parse_flag(const std::string& name, model::FlagArgs& args, program::CommonOptions& o, int& code) const override {
-        return qwen4exp::parse_flag(name, args, static_cast<Options&>(o), code);
+    bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs& args, program::CommonOptions& o,
+                    int& code) const override {
+        return qwen4exp::apply_flag(row, value, args, static_cast<Options&>(o), code);
     }
     // the pack's drafter runs in windows of 8 unless --spec says otherwise (resolve_model_options)
     int planned_spec(const program::CommonOptions& o) const override {
@@ -92,6 +91,13 @@ public:
         core::ModelFile file;
         std::string err;
         if (o.model.empty() || !file.open(o.model, err)) return 0;
+        // A direct trunk carries neither section. The runtime resolves its external
+        // drafter before choosing the same default window as an embedded draft.
+        const auto& opt = static_cast<const Options&>(o);
+        if ((!opt.external_draft.empty() && !opt.external_draft_index.empty() &&
+             (opt.drafter.empty() || opt.drafter == "dflash2")) ||
+            (file.raw_gguf() && !opt.mtp_pack.empty() && opt.drafter == "mtp"))
+            return 8;
         core::ModelSources srcs;
         core::model_sources(file, srcs);
         return !srcs.dflash2.empty() || (!srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty()) ? 8 : 0;

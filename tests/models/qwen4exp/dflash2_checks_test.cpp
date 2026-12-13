@@ -21,7 +21,29 @@ static Json entry(const std::string& text) {
     return j;
 }
 
+static void external_index() {
+    const std::string header = R"({"k":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},)"
+                               R"("v":{"dtype":"BF16","shape":[2],"data_offsets":[4,8]}})";
+    std::string file(8, 0);
+    file[0] = 120;
+    file += header;
+    file.resize(128, ' ');
+    file.resize(136);
+    auto accepts = [&](const std::string& text) {
+        std::string err;
+        return dflash2_external_index(reinterpret_cast<const uint8_t*>(file.data()), file.size(), entry(text), err);
+    };
+    check(accepts(R"({"k":{"shape":[2],"offset":128,"bytes":4},"v":{"shape":[2],"offset":132,"bytes":4}})"),
+          "external offsets include the header");
+    check(!accepts(R"({"v":{"shape":[2],"offset":128,"bytes":4}})"), "a same-sized reordered tensor is refused");
+    check(!accepts(R"({"k":{"shape":[1,2],"offset":128,"bytes":4}})"), "a reshaped external tensor is refused");
+    check(!accepts(R"({"k":{"shape":[2],"offset":128,"bytes":4,"type":"Q8_0"}})"), "a different storage type is refused");
+    file.resize(7);
+    check(!accepts("{}"), "a truncated safetensors header is refused");
+}
+
 int main() {
+    external_index();
     const uint64_t sec = 1 << 20;
     uint64_t off = 7;
     Json ok = entry("{\"offset\": 4096, \"bytes\": 8192}");
@@ -43,14 +65,8 @@ int main() {
     Json none = entry("{\"bytes\": 8192}");
     check(!dflash2_span(&none, 8192, sec, off) && !dflash2_span(nullptr, 8192, sec, off), "a missing offset or entry");
 
-    check(dflash2_roundable(6144, 2048, 256, true) && dflash2_roundable(2048, 6144, 256, true), "the Qwen4 widths, NVFP4");
-    check(dflash2_roundable(512, 2048, 128, false), "a Q8 convolution");
-    check(!dflash2_roundable(2048, 6272, 256, true), "NVFP4 K a multiple of 128 but not of the chunk 256");
-    check(dflash2_roundable(2048, 6272, 128, false), "the same K in Q8 (chunk 128)");
-    check(!dflash2_roundable(2000, 2048, 256, true), "NVFP4 rows not in whole tiles");
-    check(!dflash2_roundable(0, 2048, 256, true) && !dflash2_roundable(2048, 0, 128, false), "an empty shape");
-    // Qwen4's drafter: 5 layers, 16 x 128 heads, 2 kv heads, ff 6144, conv groups of 16, 5 taps: 534.8 MB of projections
-    const uint64_t qwen4 = 534773760;
+    // Qwen4's drafter: 5 layers, 16 x 128 heads, 2 kv heads, ff 6144, conv groups of 16, 5 taps: 150.4 MB of projections as NVFP4 planes
+    const uint64_t qwen4 = 150405120;
     check(dflash2_shapes_fit(2048, 5, 16, 2, 128, 6144, 16, 5, qwen4), "the Qwen4 drafter's shapes in a section that holds them");
     check(!dflash2_shapes_fit(2048, 5, 16, 2, 128, 6144, 16, 5, qwen4 - 2), "the same shapes in a section 2 bytes short");
     check(!dflash2_shapes_fit(2048, 5, 1 << 30, 1 << 30, 128, 6144, 16, 5, 1ull << 40),

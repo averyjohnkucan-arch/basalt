@@ -8,7 +8,17 @@ import unittest
 from serve import frontend
 from serve.models import dialect_for
 from serve.models.qwen import Qwen
-from serve.models.qwen4 import Qwen4, is_qwen4_template
+from serve.models.qwen4 import MARK, Qwen4, is_qwen4_template
+
+
+class TestQwen4ForcedOpening(unittest.TestCase):
+    def test_required_tool_choice(self):
+        for dialect in (Qwen(), Qwen4()):
+            self.assertEqual(dialect.forced_opening(None), "<tool_call>\n")
+
+    def test_named_tool_choice_unchanged(self):
+        for dialect in (Qwen(), Qwen4()):
+            self.assertEqual(dialect.forced_opening("search"), "<tool_call>\n<function=search>\n")
 
 # the shape of the Qwen4-35B-A3B template, reduced to what the dialect depends on
 QWEN4 = """\
@@ -38,7 +48,15 @@ QWEN35 = ("{%- if add_generation_prompt -%}{{- '<|im_start|>assistant\\n' -}}"
           "{%- else -%}{{- '<think>\\n' -}}{%- endif -%}{%- endif -%}")
 
 
+def controls(text):
+    """`text` as the parser reads it when the model writes its tags as control tokens (the Detokenizer's marks)."""
+    for tag, mark in MARK.items():
+        text = text.replace(tag, mark)
+    return text
+
+
 def events(text, thinking=True, tools=None, cuts=()):
+    text = controls(text)
     p = Qwen4().parser(thinking, tools)
     out, last = [], 0
     for c in list(cuts) + [len(text)]:
@@ -253,6 +271,25 @@ class RealTemplateTest(unittest.TestCase):
                            {"role": "tool", "tool_call_id": "b", "content": "B"}, {"role": "tool", "tool_call_id": "a", "content": "A"}],
                           add_generation_prompt=False)
         self.assertLess(out.index("<|im_start|>tool\nA\n"), out.index("<|im_start|>tool\nB\n"))
+
+
+class NeutralMode(unittest.TestCase):
+    def test_neutral_preserves_late_system_and_omits_effort_instruction(self):
+        turns = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"},
+                 {"role": "system", "content": "later"}, {"role": "user", "content": "three"}]
+        request = {"messages": turns, "chat_template_kwargs": {"dsh_neutral": True}}
+        dialect = Qwen4()
+        for mode, role in (({}, "user"), ({"dsh_neutral": False}, "system"), ({"dsh_neutral": "false"}, "user")):
+            req = {"messages": turns, "chat_template_kwargs": mode}
+            converted, _, _ = frontend.openai_to_messages(req, allow_late_system=dialect.allow_late_system)
+            self.assertEqual(converted[2]["role"], role)
+        messages, tools, options = frontend.openai_to_messages(request, allow_late_system=dialect.allow_late_system)
+        template = Qwen4().template("")
+        prompt, _, _ = template.render_spans(messages, tools, **options)
+        self.assertIn("<|im_start|>system\nlater", prompt)
+        self.assertNotIn("Reasoning effort is set to", prompt)
+        self.assertIn("Reasoning effort is set to", template.render(messages, tools, reasoning_effort="high"))
+        self.assertNotIn("dsh_neutral", frontend.openai_to_messages(request)[2])
 
 
 if __name__ == "__main__":

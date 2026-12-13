@@ -33,6 +33,12 @@ struct FileRange {
     uint64_t offset = 0;
     uint64_t bytes = 0;
 
+    // Small header-derived index data has no backing weight file.
+    std::shared_ptr<const std::string> text;
+    static FileRange metadata(std::string label, std::string value) {
+        FileRange r(std::move(label)); r.bytes=value.size();
+        r.text=std::make_shared<const std::string>(std::move(value)); return r;
+    }
     FileRange() = default;
     explicit FileRange(std::string p, uint64_t off = 0, uint64_t n = 0) : path(std::move(p)), offset(off), bytes(n) {}
 
@@ -90,6 +96,7 @@ public:
     /// Opens `path`: checks the magic, the version, the size and every section's bounds, and reads the table.
     bool open(const std::string& path, std::string& err);
     const std::string& path() const { return path_; }
+    bool raw_gguf() const { return raw_gguf_; }
     uint64_t file_bytes() const { return file_bytes_; }
     const std::vector<Section>& sections() const { return sections_; }
     const Section* find(const std::string& name) const;
@@ -110,13 +117,19 @@ private:
     std::vector<Section> sections_;
     Json meta_;
     bool meta_loaded_ = false;
+    bool raw_gguf_ = false;
 };
 
 /// Where each loader reads from: the sections of the .basalt.
 struct ModelSources {
     FileRange dense, dense_index, experts, experts_layout, hc8;
+    // One gate, up and down range per layer in the original GGUF. Each contains all experts in source order.
+    std::vector<std::vector<FileRange>> expert_planes;
+    std::string ple_shard;
     FileRange mtp_dense, mtp_dense_index, mtp_experts, mtp_draft_vocab;
+    std::shared_ptr<const Json> external_draft_meta;
     FileRange dflash2;   ///< a block drafter's safetensors, stored whole (meta.dflash2 maps it)
+    FileRange dmtp;      ///< the DMTP block drafter's safetensors, stored whole (meta.dmtp maps it)
     /// The vision projector GGUF (`vision/mmproj`), opened in place by the image encoders.
     FileRange vision;
     /// The file that serves the source GGUF tensors and metadata when they come from a .basalt, else empty.
@@ -158,5 +171,22 @@ const Hc8Copy* hc8_find(const std::string& name, int rows, int cols);
 
 /// Reads a table from a range (the `hc8` section of a .basalt).
 bool hc8_read(const FileRange& r, std::map<std::string, Hc8Copy>& out, std::string& err);
+
+/// One matrix of the `hc_fp8` section (meta.hc_fp8): E4M3 codes [rows][cols] at `codes`, BF16 row scales at `scales`
+/// (file offsets).
+struct HcFp8Copy {
+    std::string path;
+    uint32_t rows = 0, cols = 0;
+    uint64_t codes = 0, scales = 0;
+};
+/// Reads meta.hc_fp8 of `mf` into the process-wide table (empty when the pack has no section); false on a malformed
+/// record.
+bool hc_fp8_read(const ModelFile& mf, std::string& err);
+/// The copy of `name` when its shape is rows x cols, else nullptr.
+const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols);
+/// Whether the table holds any copy.
+bool hc_fp8_loaded();
+/// Every copy, by name.
+const std::map<std::string, HcFp8Copy>& hc_fp8_all();
 
 }  // namespace basalt::core

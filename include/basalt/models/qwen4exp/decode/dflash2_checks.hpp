@@ -3,15 +3,14 @@
 #pragma once
 
 #include "basalt/core/model_file.hpp"
-#include "basalt/kernels/nvfp4_planes.hpp"
 
 #include <cstdint>
 #include <initializer_list>
 
 namespace basalt::core {
 
-/// A tensor entry of meta.dflash2.tensors holding `bytes` of BF16: its offset when offset and bytes are non-negative
-/// integers, bytes matches, the offset is even and the span ends inside the section (no wrap).
+/// A tensor entry of meta.dflash2.tensors holding `bytes`: its offset when offset and bytes are non-negative integers,
+/// bytes matches, the offset is even and the span ends inside the section (no wrap).
 inline bool dflash2_span(const Json* t, uint64_t bytes, uint64_t section_bytes, uint64_t& off) {
     const Json* o = t ? t->get("offset") : nullptr;
     const Json* b = t ? t->get("bytes") : nullptr;
@@ -23,10 +22,51 @@ inline bool dflash2_span(const Json* t, uint64_t bytes, uint64_t section_bytes, 
     return true;
 }
 
-/// Whether a rows x K projection can be rounded for the window gemm: K a multiple of the format's chunk `chunk` (itself
-/// a multiple of Q8_0's 32), and for NVFP4 rows in whole 128-row tiles.
-inline bool dflash2_roundable(int64_t rows, int64_t K, int chunk, bool nvfp4) {
-    return rows > 0 && K > 0 && chunk > 0 && K % chunk == 0 && (!nvfp4 || kernels::nvfp4p::fits(rows, K));
+/// The sidecar stores file offsets. Safetensors counts from the end of its header, so the total file size
+/// alone cannot distinguish two revisions with the same matrices in a different order.
+inline bool dflash2_external_index(const uint8_t* data, uint64_t bytes, const Json& index, std::string& err) {
+    uint64_t length = 0;
+    if (bytes >= 8)
+        for (int i = 0; i < 8; ++i) length |= (uint64_t) data[i] << (8 * i);
+    Json header;
+    if (!length || length > bytes - 8 || length > (1u << 20) ||
+        !parse_json(reinterpret_cast<const char*>(data + 8), length, header, err) || !header.is_object()) {
+        err = "dflash2: invalid external safetensors header";
+        return false;
+    }
+    const uint64_t base = 8 + length;
+    const auto integer = [](const Json& n) { return n.type == Json::Type::Int && !n.neg; };
+    for (const auto& [name, tensor] : index.members) {
+        const Json* entry = header.get(name);
+        const Json* dtype = entry ? entry->get("dtype") : nullptr;
+        const Json* shape = entry ? entry->get("shape") : nullptr;
+        const Json* span = entry ? entry->get("data_offsets") : nullptr;
+        const Json* expected = tensor.get("shape");
+        const Json* type = tensor.get("type");
+        auto matches = [&]() {
+            if (!dtype || dtype->s != "BF16" || (type && type->s != dtype->s) ||
+                !shape || !shape->is_array() || !expected || !expected->is_array() ||
+                shape->count != expected->count || shape->count != shape->items.size() ||
+                !span || !span->is_array() || span->count != 2) return false;
+            uint64_t size = 2;
+            for (size_t i = 0; i < shape->items.size(); ++i) {
+                const Json& dim = shape->items[i];
+                const Json& want = expected->items[i];
+                if (!integer(dim) || !integer(want) || dim.u != want.u || !dim.u || dim.u > bytes / size) return false;
+                size *= dim.u;
+            }
+            const Json& lo = span->items[0];
+            const Json& hi = span->items[1];
+            uint64_t offset = 0;
+            return integer(lo) && integer(hi) && hi.u <= bytes - base && lo.u <= hi.u && hi.u - lo.u == size &&
+                   dflash2_span(&tensor, size, bytes, offset) && offset == base + lo.u;
+        };
+        if (!matches()) {
+            err = "dflash2: external tensor index disagrees with the safetensors header for " + name;
+            return false;
+        }
+    }
+    return true;
 }
 
 /// Whether a target layer index from the pack is a non-negative integer whose next layer is in a model of `n_layers`,
@@ -55,9 +95,9 @@ inline bool dflash2_shapes_bounded(int64_t n_embd, int64_t n_head, int64_t n_kv,
            window <= m && n_embd <= m && n_targets <= kDflash2MaxK / n_embd;
 }
 
-/// Whether the drafter's projections, in BF16 as the pack stores them, fit in its section of `section_bytes`: every
-/// dimension positive and the bytes of the layers' q, k, v, o, gate, up, down and both convolutions plus fc no more than
-/// the section holds.  That bounds each shape the planner and the window gemm size before any tensor is read.
+/// Whether the drafter's projections fit in its section of `section_bytes` at the narrowest type a pack stores them in
+/// (NVFP4 planes, 36 bytes per 64 values): every dimension positive and those bytes of the layers' q, k, v, o, gate, up,
+/// down and both convolutions plus fc no more than the section holds.  That bounds each shape the planner and the window gemm size before any tensor is read.
 inline bool dflash2_shapes_fit(int64_t n_embd, int64_t layers, int64_t n_head, int64_t n_kv, int64_t head_dim, int64_t ff,
                                int64_t conv_group, int64_t n_targets, uint64_t section_bytes) {
     for (int64_t v : {n_embd, layers, n_head, n_kv, head_dim, ff, conv_group, n_targets})
@@ -69,8 +109,8 @@ inline bool dflash2_shapes_fit(int64_t n_embd, int64_t layers, int64_t n_head, i
                    kv = mul((uint64_t) n_kv, (uint64_t) head_dim), conv = 4 * (N / (uint64_t) conv_group);
     // rows of one layer's projections, each of K = n_embd but o's (K = aq) and down's (K = ff): as rows x n_embd, the same
     uint64_t rows = add(add(mul(aq, 2), mul(kv, 2)), add(mul((uint64_t) ff, 3), mul(conv, 2)));
-    const uint64_t bytes = add(mul(mul(mul(rows, N), 2), (uint64_t) layers), mul(mul(mul(N, N), (uint64_t) n_targets), 2));
-    return bytes <= section_bytes;
+    const uint64_t values = add(mul(mul(rows, N), (uint64_t) layers), mul(mul(N, N), (uint64_t) n_targets));
+    return values <= UINT64_MAX / 9 && values * 9 / 16 <= section_bytes;
 }
 
 }  // namespace basalt::core
