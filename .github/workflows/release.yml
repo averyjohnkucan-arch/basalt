@@ -30,6 +30,7 @@ env:
 
 jobs:
   build:
+    if: github.repository == 'jesdga95/basalt'
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +100,7 @@ jobs:
           retention-days: 7
 
   upload:
+    if: github.repository == 'jesdga95/basalt'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
