@@ -5,6 +5,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/vmm.hpp"
+#include "basalt/core/tier_policy.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/platform/file.hpp"
 
@@ -157,6 +158,28 @@ int main() {
             CHECK(lk.host[2] && std::memcmp(lk.host[2], data.data() + ((size_t) l * kExperts + ids[2]) * blob, blob) == 0);
         }
         tier.settle();
+        if (mode == 1) {
+            // A fixed home can still be displaced by a frequent scratch hit with no extension slots.
+            int32_t e = kSlots + 1;
+            while (e < kExperts && !tier.locate(0, e).pinned) ++e;
+            if (e == kExperts) return 1;
+            for (int use = 0; use < core::policy::kPromoteUses; ++use) {
+                tier.begin_token(1);
+                core::ExpertTier::Lookup lk;
+                CHECK(tier.lookup(0, &e, 1, lk, err));
+                CHECK(tier.fetch(0, lk) == 1);
+                tier.await_fetch(nullptr);
+                tier.release_fetch(nullptr);
+                tier.pump(-1, core::ExpertTier::kAllPieces);
+                tier.settle();
+            }
+            const auto hot = tier.locate(0, e);
+            CHECK(hot.dev);
+            if (hot.dev) {
+                CHECK(cudaMemcpy(back.data(), hot.dev, blob, cudaMemcpyDeviceToHost) == cudaSuccess);
+                CHECK(std::memcmp(back.data(), data.data() + (size_t) e * blob, blob) == 0);
+            }
+        }
     }
 
     for (int k : {1, 2, 3}) {
