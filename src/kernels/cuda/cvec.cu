@@ -1,6 +1,6 @@
-// src/models/qwen4exp/kernels/cvec.cu - see include/basalt/models/qwen4exp/kernels/cvec.hpp.
+// src/kernels/cuda/cvec.cu - see include/basalt/kernels/cvec.hpp.
 #include "basalt/core/device_copy.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/kernels/cvec.hpp"
 
 #include <cuda_runtime.h>
 
@@ -10,7 +10,7 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int THREADS = 256;
-constexpr int MAXK = 16;   // n_embd up to 4096, held in registers between the dot and the update
+constexpr int MAXK = 20;   // n_embd up to 5120, held in registers between the dot and the update
 
 Cvec g_cvec;                 // the description; its device pointers are the uploading device's
 bool g_on_host = false;
@@ -163,12 +163,13 @@ void cvec_set_enabled(bool on) {
 bool cvec_enabled() { return g_cvec.loaded() && g_on_host; }
 
 void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld, const float* inj,
-                int64_t inj_ld, bool write, void* stream) {
+                int64_t inj_ld, bool write, void* stream, const int* on_override) {
     if (!g_cvec.loaded() || T < 1) return;
     const DevTables& t = g_dev[cur_device()];
     if (t.dir == nullptr) throw std::runtime_error("cvec_apply: the control vector is not on this device (cvec_replicate)");
     const dim3 grid((unsigned) T, (unsigned) g_cvec.hc);
-    cvec_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(R, t.dir, t.s, t.on, g_cvec.mode, layer,
+    const int* on = on_override != nullptr ? on_override : t.on;
+    cvec_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(R, t.dir, t.s, on, g_cvec.mode, layer,
                                                             (int) g_cvec.n_embd, (int) g_cvec.hc, r_ld, bo, bo_ld,
                                                             inj, inj_ld, write ? 1 : 0);
     if (cudaPeekAtLastError() != cudaSuccess) throw std::runtime_error("cvec_apply: launch failed");

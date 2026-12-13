@@ -65,6 +65,7 @@ public:
     /// The expert tier, its experts landed: pinned, its copies seeded and grown.
     model::Result attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) override;
     /// The start's reads while it plans (null after): what the sessions' shared parts (the tier, the drafter) queue into.
+    const std::string& control_vector() const { return control_vector_; }
     core::LoadPlan* planning() const { return planning_; }
 
     const model::ModelDesc& desc() const override { return desc_; }
@@ -180,8 +181,9 @@ private:
     std::string split_part(size_t card) const override;
 
     /// Opens the pack and allocates every dense tensor, their reads queued in `reads`.
-    bool load(core::LoadPlan& reads, bool ple_ram, std::string& err);
+    bool load(core::LoadPlan& reads, bool ple_ram, const std::string& external_engram, std::string& err);
 
+    std::string control_vector_;
     core::LoadPlan* planning_ = nullptr;
     CacheFormat cache_format_ = CacheFormat::Fp8;
     Pack pack_;

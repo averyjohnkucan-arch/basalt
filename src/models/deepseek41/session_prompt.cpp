@@ -295,6 +295,7 @@ bool Session::make_prefill_fit(int tokens, std::string& err) {
         LayerOps* ops_a[2] = {op_[0].get(), op_[1].get()};
         void* sts[2] = {stream_on(0), stream_on(head_)};
         prefill_ = split_ ? make_prefill(m_, ops_a, sts, cap, e) : make_prefill(m_, *op_[0], stream_on(0), cap, e);
+        if (prefill_) for (int c = 0; c < nc_; ++c) prefill_->direction_enabled[c] = direction_enabled_[c];
         const uint64_t after = prefillp::chunk_bytes(d, cap, plan_t) - prefillp::workspace_bytes(d, cap) + margin;
         bool fits = prefill_ != nullptr;
         for (int c = 0; fits && c < nc_; ++c) {

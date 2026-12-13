@@ -16,6 +16,7 @@
 #include "models/deepseek41/session.hpp"
 #include "basalt/ggml/ggml.h"
 
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -174,6 +175,8 @@ public:
     std::vector<CardExperts> experts_by_card() const override;
     double off_card_expert_share() const override;
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
+    bool has_control_vector() const { return direction_enabled_[0] != nullptr; }
+    void set_control_vector(bool on) override;
     std::string info_words() const override;
     size_t cells_bytes(int64_t positions) const override;
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
@@ -323,6 +326,7 @@ private:
     void sync_rewind(int64_t pos);
     // session_batch.cpp
     bool batch_prologue(const int32_t* tokens, int T, int64_t pos, bool card0_only);
+    void batch_ffn_post(const model::BatchView& v, int layer, void* st);
     bool batch_layers_range(const model::BatchView& v, int il_lo, int il_hi, bool allow_cross_stage);
     bool batch_layers(const model::BatchView& v);
     bool batch_layers_stage0(const model::BatchView& v);
@@ -419,6 +423,8 @@ private:
     std::unique_ptr<VisionEncoder> vis_;
     int vis_merge_ = 3, vis_min_pixels_ = 0;
     bool vis_borrowed_ = false;
+    std::array<int*, 2> direction_enabled_{};
+    bool direction_on_ = true;
     std::vector<void*> allocs_;
     std::vector<int32_t> hist_;
     std::string dump_dir_, err_;

@@ -97,6 +97,7 @@ endif()
 # kernels link `artifact` for the scalar dequantizers, because using the VALIDATED scalar path as the
 # reference is the whole point - a kernel checked against another copy of itself proves nothing.
 add_library(kernels STATIC src/kernels/cuda/quantize_act.cu
+                        src/kernels/cuda/cvec.cu src/kernels/control_vectors.cpp
                         src/kernels/cuda/expert_plan.cu
                         src/kernels/cuda/sampler.cu
                         src/kernels/cuda/logprobs.cu
@@ -193,7 +194,7 @@ if(BASALT_PEER_ARCH_FLAGS)
   set_property(SOURCE
       src/models/qwen4exp/kernels/q5k_head.cu
       src/models/qwen4exp/kernels/q80_vhead.cu
-      src/models/qwen4exp/kernels/cvec.cu
+      src/kernels/cuda/cvec.cu
       src/kernels/cuda/native_mmvq.cu
       APPEND PROPERTY COMPILE_OPTIONS ${BASALT_PEER_ARCH_FLAGS})
 endif()

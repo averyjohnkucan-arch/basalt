@@ -1,27 +1,24 @@
-#include "basalt/models/qwen4exp/shared_names.hpp"
-#include "control_vectors.hpp"
-
 #include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/model/control_vectors.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/log.hpp"
-#include "basalt/models/qwen4exp/options.hpp"
+
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <vector>
 
-namespace basalt::models::qwen4exp::cli {
+namespace basalt::model {
 
 // --control-vector-scaled: llama.cpp's `common_control_vector_load` (every file's `direction.<l>` times its scale,
 // summed; layer 0 has none) and `llama_adapter_cvec::apply` with the projection-mode patch (project: the unit
 // direction and its norm as the scale), into the tables `cvec_upload` takes.  `summary` is what INFO reports.
-bool load_control_vectors(const Options& o, const basalt::core::ModelGeometry& g, std::string& summary, std::string& err) {
-    const int64_t L = g.n_layers, N = g.n_embd;
+bool load_control_vectors(const ControlVectorOptions& o, int64_t L, int64_t N, int64_t streams,
+                          const char* model_hint, bool strict, std::string& summary, std::string& err) {
     std::vector<float> data((size_t) (L * N), 0.0f);
     std::vector<bool> have((size_t) L, false);
-    for (const auto& [path, scale] : o.cvec_files) {
+    for (const auto& [path, scale] : o.files) {
         try {
             basalt::GgufFile f(path);
             const basalt::MetaValue* arch = f.get("general.architecture");
@@ -30,8 +27,13 @@ bool load_control_vectors(const Options& o, const basalt::core::ModelGeometry& g
                 return false;
             }
             const basalt::MetaValue* hint = f.get("controlvector.model_hint");
-            if (hint != nullptr && hint->s != "qwen4exp")
-                basalt::log::warn("basalt generate", "%s was made for '%s', not qwen4exp", path.c_str(), hint->s.c_str());
+            if (hint != nullptr && hint->s != model_hint) {
+                if (strict) {
+                    err = path + ": vector is for " + hint->s + ", expected " + model_hint;
+                    return false;
+                }
+                basalt::log::warn("basalt generate", "%s was made for '%s', expected '%s'", path.c_str(), hint->s.c_str(), model_hint);
+            }
             int found = 0;
             for (const basalt::TensorInfo& t : f.tensors()) {
                 if (t.name.rfind("direction.", 0) != 0) continue;
@@ -52,9 +54,9 @@ bool load_control_vectors(const Options& o, const basalt::core::ModelGeometry& g
             return false;
         }
     }
-    const int first = o.cvec_first <= 0 ? 1 : o.cvec_first;
-    const int last = (o.cvec_last <= 0 || o.cvec_last >= L) ? (int) L - 1 : o.cvec_last;
-    const int single = o.cvec_mode == 0 ? o.cvec_single : -1;
+    const int first = o.first <= 0 ? 1 : o.first;
+    const int last = (o.last <= 0 || o.last >= L) ? (int) L - 1 : o.last;
+    const int single = o.mode == 0 ? o.single : -1;
     if (single >= 0 && (single >= L || !have[(size_t) single])) {
         err = "--cvec-dir single:" + std::to_string(single) + ": the vector has no direction for that layer";
         return false;
@@ -65,7 +67,7 @@ bool load_control_vectors(const Options& o, const basalt::core::ModelGeometry& g
         const int64_t src = single >= 0 ? single : l;
         if (!have[(size_t) src]) continue;
         const float* d = data.data() + (size_t) (src * N);
-        if (o.cvec_mode == 0) {
+        if (o.mode == 0) {
             double nrm = 0.0;
             for (int64_t j = 0; j < N; ++j) nrm += (double) d[j] * d[j];
             nrm = std::sqrt(nrm);
@@ -79,13 +81,13 @@ bool load_control_vectors(const Options& o, const basalt::core::ModelGeometry& g
         ++steered;
     }
     if (steered == 0) { err = "the control vector has no direction in layers " + std::to_string(first) + ".." + std::to_string(last); return false; }
-    if (!basalt::kernels::cvec_upload(dir, s, o.cvec_mode, first, last, N, g.hc, err)) return false;
-    summary = std::string(o.cvec_mode == 0 ? "project" : "add") + ":" + std::to_string(first) + "-" + std::to_string(last) +
+    if (!basalt::kernels::cvec_upload(dir, s, o.mode, first, last, N, streams, err)) return false;
+    summary = std::string(o.mode == 0 ? "project" : "add") + ":" + std::to_string(first) + "-" + std::to_string(last) +
               (single >= 0 ? ":single" + std::to_string(single) : "");
     // the line llama.cpp's patched build prints, so a log shows the same thing
     basalt::log::info("basalt generate", "control vector mode = %s, dir = %s, layers %d..%d (%d steered)",
-                 o.cvec_mode == 0 ? "project" : "add", single >= 0 ? "single" : "per-layer", first, last, steered);
+                 o.mode == 0 ? "project" : "add", single >= 0 ? "single" : "per-layer", first, last, steered);
     return true;
 }
 
-}  // namespace basalt::models::qwen4exp::cli
+}  // namespace basalt::model

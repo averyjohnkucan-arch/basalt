@@ -161,6 +161,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `resident-cpu-experts` | engine | switch | off (implied by `resident-experts`) | Flash-Next only. With `mmap-experts`: keep RAM-resident experts in ordinary RAM. |
 | `vram-elastic` | engine | switch | off | Flash-Next only. Hold the expert cache in segments so `POST /v1/vram` can lend VRAM between requests ([queued while a request runs](../running.md#lending-vram-post-v1vram)). |
 | `vram-segment-mib` | engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |
+| `deepseek-engram-gguf` | engine | file | in the pack | DeepSeek V4.1. Read the Engram table from a matching external GGUF. |
 | `ple-io` | engine | `direct`, `ram` | `direct` | Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it. |
 | `ple-row-cache` | engine | rows | 1048576 (`0` = off) | Qwen4-35B-A3B. Bounded cache of fetched n-gram rows, 90 bytes each. |
 | `ple-inflight` | engine | integer, at least 1 | 256 | Qwen4-35B-A3B. Outstanding SSD reads of the n-gram table with `ple-io direct`. |
@@ -262,8 +263,8 @@ A split or a peer's prompt stage keeps it on every card: each stage applies the 
 <!-- flag rows: server engine -->
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `control-vector` | engine | file | off | Flash-Next only. A vector at scale 1. |
-| `control-vector-scaled` | engine | `FILE:SCALE[,...]` | off | Flash-Next only. Vectors with their scales. |
-| `control-vector-layer-range` | engine | `A B` | 1 to last layer | Flash-Next only. Layers it applies to, inclusive. |
-| `cvec-mode` | engine | `add`, `project` | `add` | Flash-Next only. `add`: h += s v. `project`: h -= s (h.v) v. |
-| `cvec-dir` | engine | `per-layer`, `single:L` | `per-layer` | Flash-Next only. Each layer's own direction, or layer L's everywhere. |
+| `control-vector` | engine | file | off | Flash-Next and DeepSeek V4.1. A vector at scale 1. |
+| `control-vector-scaled` | engine | `FILE:SCALE[,...]` | off | Flash-Next and DeepSeek V4.1. Vectors with their scales. |
+| `control-vector-layer-range` | engine | `A B` | 1 to last layer | Flash-Next and DeepSeek V4.1. Layers it applies to, inclusive. |
+| `cvec-mode` | engine | `add`, `project` | `add` | Flash-Next and DeepSeek V4.1. `add`: h += s v. `project`: h -= s (h.v) v. |
+| `cvec-dir` | engine | `per-layer`, `single:L` | `per-layer` | Flash-Next and DeepSeek V4.1. Each layer's own direction, or layer L's everywhere. |

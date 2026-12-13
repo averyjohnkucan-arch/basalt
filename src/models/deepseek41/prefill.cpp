@@ -7,6 +7,7 @@
 #include "basalt/core/device.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/log.hpp"
 #include "models/deepseek41/prefill.hpp"
 
@@ -800,7 +801,11 @@ private:
                 dump_rows("ffn_moe_out", il, pos0 + r1, Tf, cd.moe, n, card);
                 dump_rows("ffn_shexp", il, pos0 + r1, Tf, cd.sh, n, card);
                 add(cd.moe, cd.sh, cd.sum, (int) (Tf * n), st);
-                hc_post(cd.sum, cd.x2 + (size_t) r1 * 4 * n, coef_f + (size_t) r1 * kHcCoef, kHcCoef, Tf, (int) n, cd.x + (size_t) r1 * 4 * n, st);
+                float* out = cd.x + (size_t) r1 * kHcMult * n;
+                hc_post(cd.sum, cd.x2 + (size_t) r1 * kHcMult * n, coef_f + (size_t) r1 * kHcCoef, kHcCoef, Tf, (int) n, out, st);
+                if (direction_enabled[card] && kernels::cvec().covers(il)) {
+                    kernels::cvec_apply(out, il, Tf, kHcMult * n, nullptr, 0, nullptr, 0, false, st, direction_enabled[card]);
+                }
                 dump_rows("l_out", il, pos0 + r1, Tf, cd.x + (size_t) r1 * 4 * n, 4 * n, card);
                 pre_prev = coef_f;
             }

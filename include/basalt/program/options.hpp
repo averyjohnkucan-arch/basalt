@@ -11,6 +11,7 @@
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/model/route_flags.hpp"
+#include "basalt/model/control_vectors.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/program/gpu_select.hpp"
 
@@ -57,6 +58,8 @@ struct CommonOptions {
     /// --rope-scaling, --rope-scale, --yarn-* ...: taken by the models that extend their context (basalt/model/rope_flags.hpp)
     basalt::model::RopeFlags rope;
     /// --route-tail-skip, --route-prior: taken by the mixture-of-experts models (basalt/model/route_flags.hpp)
+    basalt::model::ControlVectorOptions control_vector;
+    std::string external_engram_gguf;  ///< external Engram table for a split pack
     basalt::model::RouteFlags route;
     /// --kv-resident N: K/V streaming, N cells of each attention layer in VRAM and the rest in page-locked RAM (0: all in
     /// VRAM), for the models that take it

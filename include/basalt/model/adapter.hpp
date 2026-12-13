@@ -18,6 +18,7 @@
 #include "basalt/model/route_flags.hpp"
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/grammar/reply_form.hpp"
+#include "basalt/model/control_vectors.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
 
 #include <cstdint>
@@ -118,6 +119,8 @@ struct LoadRequest {
     std::string kv;                   ///< --kv: the KV storage as the model names it, checked by its flags (empty: default)
     std::string ple_io = "direct";    ///< --ple-io: n-gram table read mode ("direct" or "ram")
     RopeFlags rope;                   ///< the rope scaling flags, for a model that takes them (rope_flags.hpp)
+    basalt::model::ControlVectorOptions control_vector;
+    std::string external_engram_gguf;  ///< external Engram table for a split pack
     RouteFlags route;                 ///< the lossy routing flags, for a model that takes them (route_flags.hpp)
     int64_t kv_resident = 0;          ///< --kv-resident: K/V cells per attention layer kept in VRAM (0: all)
     int64_t kv_floor = 0;             ///< --kv-pool: the KV held from start as a floor, in tokens (core::kKvFloorFull: all of it); 0: none, the pool is elastic
@@ -186,6 +189,7 @@ struct PrefillRequest {
 class ModelSession {
 public:
     virtual ~ModelSession() = default;
+
     virtual Result decode_window(const DecodeRequest& r) = 0;
     virtual Result prefill_chunk(const PrefillRequest& r) = 0;
     /// The canonical prompt chunk: a batch admission reads its prompt in chunks that end at multiples of it (absolute

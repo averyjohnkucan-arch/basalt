@@ -1,6 +1,6 @@
-// include/basalt/models/qwen4exp/kernels/cvec.hpp - a control vector on the residual stream: the engine's side of llama.cpp's
+// include/basalt/kernels/cvec.hpp - a control vector on the residual stream: the engine's side of llama.cpp's
 // `llama_adapter_cvec` with the `--cvec-mode` / `--cvec-dir` extension of the `experimental-speed-projection`
-// package (its `02-cvec-projection-mode.patch`, and `01-qwen4exp-cvec-hooks.patch` for WHERE it applies).
+// package.
 //
 // After layer l's FFN write - llama.cpp's `build_cvec(res_hc, il)` right after the layer's second
 // `build_hc_combine` - every one of the hc residual streams h of every token becomes
@@ -57,6 +57,6 @@ bool cvec_enabled();
 /// pending FFN write `R += bo * 2 sigmoid(inj / hc)` (the fused read's arithmetic) is applied first, for callers
 /// whose writes are folded into the next layer's read; without it, R must already hold the layer's output.
 void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld, const float* inj,
-                int64_t inj_ld, bool write, void* stream);
+                int64_t inj_ld, bool write, void* stream, const int* on_override = nullptr);
 
 }  // namespace basalt::kernels

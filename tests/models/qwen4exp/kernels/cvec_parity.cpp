@@ -5,7 +5,7 @@
 //      (fused_gr_read with apply), which is what keeps a loaded-but-off vector identical to the stock engine.
 //   4. a layer without a direction is untouched.
 
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 
 #include <cuda_runtime.h>
@@ -277,6 +277,33 @@ int main() {
                      : "cvec=0: the stock model, bitwise unchanged");
         }
         k::cvec_set_enabled(true);
+    }
+
+    // Full-width residuals use a session-local switch. Exercise the last vector element and both switch values
+    // against the opposite global state, in single and multi-token launches.
+    {
+        constexpr size_t width = 5120, rows = 3, stride = 4 * width;
+        std::vector<float> full_dir(2 * width, 0.0f), x(rows * stride);
+        full_dir.back() = 1.0f;
+        for (float& val : x) val = nd(rng);
+        if (!k::cvec_upload(full_dir, {0.0f, 1.0f}, 0, 1, 1, width, 4, err)) return 2;
+        float* residual = dalloc<float>(x.size());
+        int* enabled = dalloc<int>(1);
+        for (int on : {0, 1}) {
+            k::cvec_set_enabled(!on);
+            up(enabled, std::vector<int>{on});
+            auto expected = x;
+            if (on)
+                for (size_t j = width - 1; j < x.size(); j += width) expected[j] = 0.0f;
+            for (size_t batch : {size_t{1}, rows}) {
+                up(residual, x);
+                for (size_t row = 0; row < rows; row += batch)
+                    k::cvec_apply(residual + row * stride, 1, batch, stride, nullptr, 0, nullptr, 0, false, nullptr, enabled);
+                check(down(residual, x.size()) == expected, "5120 columns, session switch overrides the global setting");
+            }
+        }
+        ck(cudaFree(enabled), "release switch");
+        ck(cudaFree(residual), "release residual");
     }
 
     std::printf(g_fail ? "cvec_parity: %d FAILED\n" : "cvec_parity: all passed\n", g_fail);

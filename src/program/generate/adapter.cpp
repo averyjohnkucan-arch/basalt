@@ -463,6 +463,8 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         lreq.ple_io = o.ple_io;
         lreq.rope = o.rope;
         lreq.route = o.route;
+        lreq.control_vector = o.control_vector;
+        lreq.external_engram_gguf = o.external_engram_gguf;
         lreq.kv_resident = o.kv_resident;
         lreq.kv_floor = o.kv_floor;
         lreq.diag_rows = o.diag_rows;
