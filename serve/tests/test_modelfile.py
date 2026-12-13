@@ -231,7 +231,8 @@ class Cli(Tmp):
         def sleep(seconds):
             if threading.current_thread() is not threading.main_thread():
                 return real_sleep(seconds)               # the helper threads' own waits
-            if made[0].done:
+            # A failed registration also sets done. Let the server report its exit code before simulating Ctrl+C.
+            if made[0].done and made[0].fatal is None:
                 raise KeyboardInterrupt
             real_sleep(0.01)
         # port 0: the start's port probe never meets a server already running on the box
