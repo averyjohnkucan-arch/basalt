@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -492,16 +493,46 @@ ConversationsToStore conversation_cache_to_store(ConversationCache& cache, Conve
     return r;
 }
 
+std::string conversation_store_sources(const std::vector<std::string>& shards, const std::string& projector) {
+    if (shards.empty()) return {};
+    std::string sources;
+    for (const auto& path : shards) {
+        const auto input = conversation_store_input(path);
+        if (input.empty()) return {};
+        sources += " shard " + input;
+    }
+    if (!projector.empty()) {
+        const auto input = conversation_store_input(projector);
+        if (input.empty()) return {};
+        sources += " projector " + input;
+    }
+    return sources;
+}
+
+std::string conversation_store_input(const std::string& path, float scale) {
+    const auto version = platform::file_version(path);
+    if (version.empty()) return {};
+    // Reuse the model's sampling scheme, plus file identity and change time for writes between samples.
+    const auto fingerprint = conversation_store_hash_file(path, 1);
+    if (fingerprint == 0 || platform::file_version(path) != version) return {};
+    return std::to_string(path.size()) + ":" + path + " " + std::to_string(std::bit_cast<uint32_t>(scale)) +
+           " " + version + " " + std::to_string(fingerprint);
+}
+
 uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed) {
     uint64_t h = seed, size = 0;
-    basalt::platform::file_size(path, size);
+    if (!basalt::platform::file_size(path, size) || size == 0) return 0;
     h = conversation_store_hash(&size, sizeof size, h);
     const int fd = basalt::platform::open_fd_utf8(path);
     std::vector<uint8_t> buf((size_t) 64 << 10);
     const uint64_t n = std::min<uint64_t>(buf.size(), size);
-    for (int i = 0; i < 16 && fd >= 0 && n > 0; ++i) {
+    if (fd < 0) return 0;
+    for (int i = 0; i < 16; ++i) {
         const uint64_t off = (size - n) / 15 * (uint64_t) i;
-        if (!basalt::platform::pread_all(fd, buf.data(), n, off)) break;
+        if (!basalt::platform::pread_all(fd, buf.data(), n, off)) {
+            basalt::platform::close_fd(fd);
+            return 0;
+        }
         h = conversation_store_hash(buf.data(), (size_t) n, h);
     }
     basalt::platform::close_fd(fd);

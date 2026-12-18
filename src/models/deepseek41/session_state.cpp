@@ -1,6 +1,8 @@
 // src/models/deepseek41/session_state.cpp - Session state: running state, memory limits, expert counts and map, cell save and restore, KV trim and room.
 #include "models/deepseek41/session_internal.hpp"
 
+#include <stdexcept>
+
 namespace basalt::models::deepseek41 {
 
 model::Result Session::running_state(int64_t pos, bool save, core::RunningState& s) {
@@ -90,8 +92,21 @@ bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vecto
     return core::tier_map(tiers(), total, homes, routed);
 }
 
+void Session::set_control_vector(bool on) {
+    if (!has_control_vector() || on == direction_on_) return;
+    for (int c = 0; c < nc_; ++c) {
+        core::OnDevice here(m_.card_device(c));
+        const auto st = stream_on(c);
+        if (cudaMemsetAsync(direction_enabled_[c], on ? 1 : 0, sizeof(int), st) != cudaSuccess ||
+            cudaStreamSynchronize(st) != cudaSuccess)
+            throw std::runtime_error("cannot switch the session control vector");
+    }
+    direction_on_ = on;
+}
+
 std::string Session::info_words() const {
-    const std::string kv = m_.cache_format() == CacheFormat::Fp8 ? "kv=fp8+fp4" : "kv=fp16";
+    std::string kv = m_.cache_format() == CacheFormat::Fp8 ? "kv=fp8+fp4" : "kv=fp16";
+    if (has_control_vector()) kv += " cvec=" + m_.control_vector();
     const std::string words = core::tier_info_words(tiers(), kv);
     // the caches grow with the conversation: a whole context's bytes beyond what the load reported
     const std::string room = m_.context_room() > 0

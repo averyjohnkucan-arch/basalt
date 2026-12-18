@@ -276,6 +276,8 @@ void SessionRequest::retain_image() {
 Flow SessionRequest::prompt_end() {
     rt_.session().admissions_follow(runtime_.admit_hold);
     rt_.session().end_prompt();
+    steer_decode = decode_vector_mode() && req_cvec == 1 && !cancelled;
+    if (steer_decode) rt_.session().set_control_vector(true);
     rt_.session().admissions_follow(false);
     return Flow::proceed;
 }

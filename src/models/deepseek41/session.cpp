@@ -149,6 +149,14 @@ bool Session::init_card(int card, std::string& err) {
         err = "cannot create a CUDA stream";
         return false;
     }
+    if (!m_.control_vector().empty()) {
+        if (!kernels::cvec_replicate(err)) return false;
+        if (!buf(direction_enabled_[card], 1) ||
+            cudaMemsetAsync(direction_enabled_[card], 1, sizeof(int), stream_) != cudaSuccess) {
+            err = "cannot initialize the session control-vector switch";
+            return false;
+        }
+    }
     for (cudaEvent_t& e : mix_ev_)
         if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
             err = "cannot create a CUDA event";

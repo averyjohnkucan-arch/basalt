@@ -318,5 +318,24 @@ class RealTemplateTest(unittest.TestCase):
         self.assertLess(out.index("<|im_start|>tool\nA\n"), out.index("<|im_start|>tool\nB\n"))
 
 
+class NeutralMode(unittest.TestCase):
+    def test_neutral_preserves_late_system_and_omits_effort_instruction(self):
+        turns = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"},
+                 {"role": "system", "content": "later"}, {"role": "user", "content": "three"}]
+        request = {"messages": turns, "chat_template_kwargs": {"dsh_neutral": True}}
+        dialect = Qwen4()
+        for mode, role in (({}, "user"), ({"dsh_neutral": False}, "system"), ({"dsh_neutral": "false"}, "user")):
+            req = {"messages": turns, "chat_template_kwargs": mode}
+            converted, _, _ = frontend.openai_to_messages(req, allow_late_system=dialect.allow_late_system)
+            self.assertEqual(converted[2]["role"], role)
+        messages, tools, options = frontend.openai_to_messages(request, allow_late_system=dialect.allow_late_system)
+        template = Qwen4().template("")
+        prompt, _, _ = template.render_spans(messages, tools, **options)
+        self.assertIn("<|im_start|>system\nlater", prompt)
+        self.assertNotIn("Reasoning effort is set to", prompt)
+        self.assertIn("Reasoning effort is set to", template.render(messages, tools, reasoning_effort="high"))
+        self.assertNotIn("dsh_neutral", frontend.openai_to_messages(request)[2])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ public:
     int slot() const { return b_; }
 
     basalt::model::Result decode_window(const basalt::model::DecodeRequest& r) override;
+    bool writer_edit_default() const override { return basalt::kernels::cvec().mode != 2; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override;
     void end_prompt() override;
     void admissions_follow(bool more) override { e_.keep_own_ = more; }

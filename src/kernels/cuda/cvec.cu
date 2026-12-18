@@ -1,8 +1,9 @@
-// src/models/qwen4exp/kernels/cvec.cu - see include/basalt/models/qwen4exp/kernels/cvec.hpp.
+// src/kernels/cuda/cvec.cu - see include/basalt/kernels/cvec.hpp.
 #include "basalt/core/device_copy.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/kernels/cvec.hpp"
 
 #include <cuda_runtime.h>
+#include <cuda_bf16.h>
 
 #include <stdexcept>
 
@@ -10,7 +11,7 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int THREADS = 256;
-constexpr int MAXK = 16;   // n_embd up to 4096, held in registers between the dot and the update
+constexpr int MAXK = 20;   // n_embd up to 5120, held in registers between the dot and the update
 
 Cvec g_cvec;                 // the description; its device pointers are the uploading device's
 bool g_on_host = false;
@@ -99,6 +100,30 @@ __global__ void cvec_kernel(float* __restrict__ R, const float* __restrict__ dir
     }
 }
 
+// One token per block. Both inner products read the original output before either update.
+template<class T>
+__global__ void writer_projection(T* output, const float* basis, const int* enabled, float strength, int width) {
+    if (*enabled == 0) return;
+    T* y = output + (size_t)blockIdx.x * width;
+    float d0 = 0.0f, d1 = 0.0f;
+    for (int i = threadIdx.x; i < width; i += blockDim.x) {
+        d0 = fmaf((float) y[i], basis[2*i], d0);
+        d1 = fmaf((float) y[i], basis[2*i+1], d1);
+    }
+    __shared__ float sums[2][THREADS];
+    sums[0][threadIdx.x] = d0; sums[1][threadIdx.x] = d1;
+    __syncthreads();
+    for (int n = THREADS / 2; n > 0; n /= 2) {
+        if (threadIdx.x < n) {
+            sums[0][threadIdx.x] += sums[0][threadIdx.x+n];
+            sums[1][threadIdx.x] += sums[1][threadIdx.x+n];
+        }
+        __syncthreads();
+    }
+    for (int i = threadIdx.x; i < width; i += blockDim.x)
+        y[i] = (T) ((float) y[i] - strength * (sums[0][0]*basis[2*i] + sums[1][0]*basis[2*i+1]));
+}
+
 }  // namespace
 
 const Cvec& cvec() { return g_cvec; }
@@ -106,7 +131,7 @@ const Cvec& cvec() { return g_cvec; }
 bool cvec_upload(const std::vector<float>& dir, const std::vector<float>& s, int mode, int first, int last,
                  int64_t n_embd, int64_t hc, std::string& err) {
     if (n_embd < 1 || n_embd > (int64_t) THREADS * MAXK) { err = "control vector: unsupported n_embd"; return false; }
-    if (s.empty() || dir.size() != s.size() * (size_t) n_embd) { err = "control vector: bad table sizes"; return false; }
+    if (s.empty() || dir.size() != s.size() * (size_t) n_embd * (mode == 2 ? 2 : 1)) { err = "control vector: bad table sizes"; return false; }
     int prev = 0;   // a new vector replaces the old one on every device
     cudaGetDevice(&prev);
     for (int d = 0; d < kDevices; ++d) {
@@ -122,7 +147,7 @@ bool cvec_upload(const std::vector<float>& dir, const std::vector<float>& s, int
     g_cvec = Cvec{};
     g_dir_host = dir;
     g_s_host = s;
-    g_on_host = true;
+    g_on_host = mode != 2;
     if (!upload_here(err)) {
         g_dir_host.clear();
         g_s_host.clear();
@@ -162,13 +187,33 @@ void cvec_set_enabled(bool on) {
 
 bool cvec_enabled() { return g_cvec.loaded() && g_on_host; }
 
+template<class T>
+static void project_writer(T* output, int64_t layer, int64_t tokens, void* stream) {
+    if (g_cvec.mode != 2 || layer < g_cvec.first || layer > g_cvec.last || tokens <= 0) return;
+    const DevTables& tab = g_dev[cur_device()];
+    if (!tab.dir) throw std::runtime_error("Qwen4 writer basis is missing on this GPU");
+    const int n = (int)g_cvec.n_embd;
+    writer_projection<<<(unsigned)tokens, THREADS, 0, (cudaStream_t)stream>>>(output,
+        tab.dir + 2*layer*n, tab.on, g_s_host[(size_t)layer], n);
+    if (cudaPeekAtLastError() != cudaSuccess) throw std::runtime_error("Qwen4 writer projection launch failed");
+}
+
+void cvec_project_writer(float* output, int64_t layer, int64_t tokens, void* stream) {
+    project_writer(output, layer, tokens, stream);
+}
+
+void cvec_project_writer_bf16(uint16_t* output, int64_t layer, int64_t tokens, void* stream) {
+    project_writer(reinterpret_cast<__nv_bfloat16*>(output), layer, tokens, stream);
+}
+
 void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld, const float* inj,
-                int64_t inj_ld, bool write, void* stream) {
+                int64_t inj_ld, bool write, void* stream, const int* on_override) {
     if (!g_cvec.loaded() || T < 1) return;
     const DevTables& t = g_dev[cur_device()];
     if (t.dir == nullptr) throw std::runtime_error("cvec_apply: the control vector is not on this device (cvec_replicate)");
     const dim3 grid((unsigned) T, (unsigned) g_cvec.hc);
-    cvec_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(R, t.dir, t.s, t.on, g_cvec.mode, layer,
+    const int* on = on_override != nullptr ? on_override : t.on;
+    cvec_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(R, t.dir, t.s, on, g_cvec.mode, layer,
                                                             (int) g_cvec.n_embd, (int) g_cvec.hc, r_ld, bo, bo_ld,
                                                             inj, inj_ld, write ? 1 : 0);
     if (cudaPeekAtLastError() != cudaSuccess) throw std::runtime_error("cvec_apply: launch failed");

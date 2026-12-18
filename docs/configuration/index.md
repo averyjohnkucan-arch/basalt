@@ -161,6 +161,17 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `resident-cpu-experts` | engine | switch | off (implied by `resident-experts`) | Flash-Next only. With `mmap-experts`: keep RAM-resident experts in ordinary RAM. |
 | `vram-elastic` | engine | switch | off | Flash-Next only. Hold the expert cache in segments so `POST /v1/vram` can lend VRAM between requests ([queued while a request runs](../running.md#lending-vram-post-v1vram)). |
 | `vram-segment-mib` | engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |
+| `preallocate-kv` | engine | switch | off | Qwen4-35B-A3B. Back one full context at startup. |
+| `qwen-vision-resident` | engine | switch | off | Qwen4-35B-A3B. Keep the vision weights in device memory. |
+| `qwen-gpu-index` | engine | switch | off | Qwen4-35B-A3B. Keep the pooled KV index on the GPU with preallocated K8V4, 1048576 cells and 50 or 80 percent GPU KV. |
+| `qwen-kv-gpu-percent` | engine | 50, 80 or 100 | 100 | Qwen4-35B-A3B. Set the GPU share of preallocated KV. |
+| `qwen-mtp-pack` | engine | file | off | Qwen4-35B-A3B. Read MTP sections from a companion model pack. |
+| `qwen-mtp-vocab` | engine | file | off | Qwen4-35B-A3B. Use the text vocabulary for MTP without an embedded subset. |
+| `draft-safetensors` | engine | file | off | Qwen4-35B-A3B. Read the DFlash2 weights from a safetensors file. |
+| `draft-tensor-index` | engine | file | off | Qwen4-35B-A3B. Use this tensor index for the external DFlash2 weights. |
+| `mmproj` | engine | file | off | Qwen4-35B-A3B. Read the projector for a GGUF model. |
+| `qwen4-writer-edit` | engine | file | off | Qwen4-35B-A3B. Load the rank-two writer basis for single-slot serving. A request selects the edit with `cvec=1`. The default is off. |
+| `deepseek-engram-gguf` | engine | file | in the pack | DeepSeek V4.1. Read the Engram table from a matching external GGUF. |
 | `ple-io` | engine | `direct`, `ram` | `direct` | Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it. |
 | `ple-row-cache` | engine | rows | 1048576 (`0` = off) | Qwen4-35B-A3B. Bounded cache of fetched n-gram rows, 90 bytes each. |
 | `ple-inflight` | engine | integer, at least 1 | 256 | Qwen4-35B-A3B. Outstanding SSD reads of the n-gram table with `ple-io direct`. |
@@ -243,7 +254,7 @@ free memory when measured and `batch_slots_kept_mib` the amount set aside in the
 | `conversation-cache-min-tokens` | engine | tokens | 0 | Park only conversations of at least this many tokens. |
 | `conversation-cache-eviction` | engine | `lru` or `value` | `lru` | Which parked conversation leaves the RAM cache first under pressure: the oldest, or the one whose reuse saves the least prompt reading per MiB kept. |
 | `conversation-cache-disk-mib` | engine | MiB | 0 (off) | Disk budget for parked conversations. [running](../running.md#conversations-on-disk---conversation-cache-disk-mib) |
-| `conversation-cache-disk-queue-mib` | engine | MiB | 4096 | Most RAM the conversations on their way to the disk hold at one time; a conversation larger than this is not stored. [running](../running.md#conversations-on-disk---conversation-cache-disk-mib) |
+| `conversation-cache-disk-queue-mib` | engine | MiB | 4096 | RAM limit for queued snapshots, including the one being written. Direct writes from a session bypass this limit. Set `conversation-cache-disk-mib` to 0 to disable disk caching. [running](../running.md#conversations-on-disk---conversation-cache-disk-mib) |
 | `conversation-cache-disk-min-tokens` | engine | tokens | the model's floor (8192 for most) | Store on disk only conversations of at least this many tokens; RAM parking is unchanged. |
 | `conversation-cache-dir` | engine | directory | model cache folder | Another folder for the disk tier. |
 
@@ -267,14 +278,15 @@ Diagnostic flags: [diagnostics](diagnostics.md).
 ## Control vectors
 
 A GGUF control vector added to the residual stream. The server's `sampling.experimental_speed_projection` switches it for
-its requests: `false` runs them as the stock model, bit for bit. One engine has one switch, which every running slot shares.
+its requests: `false` runs them as the stock model, bit for bit. DeepSeek keeps this setting per session.
+Flash-Next shares one setting across the running slots of an engine.
 A split or a peer's prompt stage keeps it on every card: each stage applies the vector to the steered layers it reads.
 
 <!-- flag rows: server engine -->
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `control-vector` | engine | file | off | Flash-Next only. A vector at scale 1. |
-| `control-vector-scaled` | engine | `FILE:SCALE[,...]` | off | Flash-Next only. Vectors with their scales. |
-| `control-vector-layer-range` | engine | `A B` | 1 to last layer | Flash-Next only. Layers it applies to, inclusive. |
-| `cvec-mode` | engine | `add`, `project` | `add` | Flash-Next only. `add`: h += s v. `project`: h -= s (h.v) v. |
-| `cvec-dir` | engine | `per-layer`, `single:L` | `per-layer` | Flash-Next only. Each layer's own direction, or layer L's everywhere. |
+| `control-vector` | engine | file | off | Flash-Next and DeepSeek V4.1. A vector at scale 1. |
+| `control-vector-scaled` | engine | `FILE:SCALE[,...]` | off | Flash-Next and DeepSeek V4.1. Vectors with their scales. |
+| `control-vector-layer-range` | engine | `A B` | 1 to last layer | Flash-Next and DeepSeek V4.1. Layers it applies to, inclusive. |
+| `cvec-mode` | engine | `add`, `project` | `add` | Flash-Next and DeepSeek V4.1. `add`: h += s v. `project`: h -= s (h.v) v. |
+| `cvec-dir` | engine | `per-layer`, `single:L` | `per-layer` | Flash-Next and DeepSeek V4.1. Each layer's own direction, or layer L's everywhere. |

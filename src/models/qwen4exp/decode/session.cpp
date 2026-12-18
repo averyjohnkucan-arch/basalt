@@ -40,7 +40,28 @@ static uint64_t ple_hist_bytes() {
     return (uint64_t) basalt::kernels::NG_HIST * basalt::kernels::ple_hc_dim() * sizeof(float);
 }
 
-uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo, int64_t layer_hi) {
+QsaHostParts qsa_index_host_parts(int64_t ordinal, int64_t host_qsa) {
+    // At 1M each full layer has 512 MiB of K codes, 16 MiB of scales, 288 MiB of V, and 128 MiB of
+    // index keys (plus two spare rows). At 50%, keep 2,7,8 of the first three components on GPU;
+    // at 80%, keep 8,10,7. Both layouts keep every index on GPU at the requested usable cache ratio.
+    if (host_qsa == 5) return {ordinal >= 2, ordinal >= 7, ordinal >= 8};
+    if (host_qsa == 2) return {ordinal >= 8, false, ordinal >= 7};
+    return {};
+}
+
+static uint64_t qsa_arena_bytes(const ModelGeometry& g, int64_t cells, int64_t count,
+                                int64_t host_qsa, bool gpu_index) {
+    if (!count) return 0;
+    if (!gpu_index) return qsa_state_bytes(g, cells, true) +
+        (uint64_t) (count - host_qsa - 1) * qsa_state_bytes(g, cells, false);
+    uint64_t bytes = 0;
+    for (int64_t j = 0; j < count; ++j)
+        bytes += qsa_state_bytes(g, cells, j == 0, 0, qsa_index_host_parts(j, host_qsa));
+    return bytes;
+}
+
+uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo,
+                       int64_t layer_hi, int64_t host_qsa, bool gpu_index) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     // QSA layers are `l % interval == interval-1`, so exactly `bound / interval` of them live below `bound`
@@ -52,8 +73,7 @@ uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int
     n += gdn_buffers_bytes(g);
     n += (uint64_t) gdn_n * gdn_state_floats(g) * 4;
     // One QSA state carries the RoPE table; the others borrow it.
-    if (g.n_qsa_layers() > 0)
-        n += qsa_state_bytes(g, max_cells, true) + (uint64_t) (q_n - 1) * qsa_state_bytes(g, max_cells, false);
+    n += qsa_arena_bytes(g, max_cells, q_n, host_qsa, gpu_index);
     n += qsa_buffers_bytes(g, max_cells);
     n += moe_buffers_bytes(g, k);
     n += block_buffers_bytes(g);
@@ -62,7 +82,7 @@ uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int
 }
 
 uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
-                      int64_t layer_lo, int64_t layer_hi) {
+                      int64_t layer_lo, int64_t layer_hi, int64_t host_qsa, bool gpu_index) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     uint8_t* p = (uint8_t*) base;
@@ -92,8 +112,20 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     // same way, which is a coupling with nothing to gain.  Only the range's ordinals are initialized; the
     // rest stay value-initialized nulls.  The FIRST ALLOCATED one (the session's primary, ordinal qsa_ord0)
     // owns the RoPE table that the others - and the prefill staging identity, and the MTP drafter - borrow.
-    const uint64_t first = qsa_state_bytes(g, max_cells, true), rest = qsa_state_bytes(g, max_cells, false);
-    s.qsa_state_arena = take(g.n_qsa_layers() > 0 ? first + (uint64_t) (s.qsa_alloc - 1) * rest : 0);
+    const uint64_t rest = qsa_state_bytes(g, max_cells, false);
+    const int64_t gpu_qsa = s.qsa_alloc - host_qsa;
+    if (host_qsa < 0 || (host_qsa && gpu_qsa < 1)) return 0;
+    s.qsa_state_arena = take(qsa_arena_bytes(g, max_cells, s.qsa_alloc, host_qsa, gpu_index));
+    uint8_t* mapped = nullptr;
+    if (host_qsa && !gpu_index) {
+        if (cudaHostAlloc(&s.mapped_qsa_host, (size_t) host_qsa * rest,
+                          cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) return 0;
+        if (cudaHostGetDevicePointer((void**) &mapped, s.mapped_qsa_host, 0) != cudaSuccess) {
+            cudaFreeHost(s.mapped_qsa_host);
+            s.mapped_qsa_host = nullptr;
+            return 0;
+        }
+    }
     s.qsa_states = new QsaState[(size_t) g.n_qsa_layers()]();
     s.qsa_buf_arena = take(qsa_buffers_bytes(g, max_cells));
 
@@ -103,9 +135,12 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     QsaKvGroup group;   // the layers' pool arrays share one range (elastic states)
     group.layers = s.qsa_alloc;
     qsa_set_kv_group(&group);
-    for (int64_t j = 0; j < s.qsa_alloc; ++j)
-        if (qsa_state_init(g, max_cells, qp + (j == 0 ? 0 : first + (uint64_t) (j - 1) * rest),
-                           s.qsa_states[s.qsa_ord0 + j], j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0]) == 0) {
+    for (int64_t j = 0; j < s.qsa_alloc; ++j) {
+        const bool whole_host = !gpu_index && j >= gpu_qsa;
+        const QsaHostParts parts = gpu_index ? qsa_index_host_parts(j, host_qsa) : QsaHostParts{};
+        void* base_qsa = whole_host ? mapped + (uint64_t) (j - gpu_qsa) * rest : qp;
+        if (qsa_state_init(g, max_cells, base_qsa, s.qsa_states[s.qsa_ord0 + j],
+                           j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0], 0, parts) == 0) {
             qsa_set_kv_group(nullptr);
             s.kv_group = group.arena;
             session_release(s);
@@ -113,6 +148,8 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
             s.qsa_states = nullptr;
             return 0;
         }
+        if (!whole_host) qp += qsa_state_bytes(g, max_cells, j == 0, 0, parts);
+    }
     qsa_set_kv_group(nullptr);
     if (group.arena != nullptr) { s.kv_group = group.arena; s.kv_extra.push_back(group.arena); }
     qsa_buffers_init(g, max_cells, s.qsa_buf_arena, s.qsa_bufs);
@@ -220,6 +257,10 @@ void session_release(SessionState& s) {
     s.kv_extra.erase(std::remove(s.kv_extra.begin(), s.kv_extra.end(), s.kv_group), s.kv_extra.end());
     delete s.kv_group;
     s.kv_group = nullptr;
+    if (s.mapped_qsa_host) {
+        cudaFreeHost(s.mapped_qsa_host);
+        s.mapped_qsa_host = nullptr;
+    }
 }
 
 int64_t session_kv_cells(const SessionState& s) {

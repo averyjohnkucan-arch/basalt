@@ -79,6 +79,8 @@ protected:
     std::vector<int32_t> ids32{};
     Clock::time_point r0{};
     bool want_cvec{};
+    // The current output is steered, while all reusable prompt checkpoints are neutral.
+    bool steer_decode{};
     int slot_b{};
     bool in_slot{};
     bool slot_swapped{};

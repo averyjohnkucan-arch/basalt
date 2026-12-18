@@ -680,7 +680,7 @@ def _checked_tool_call(call: dict, label: str = "each tool call") -> dict:
     return {**call, "function": {"name": name, "arguments": args}}
 
 
-def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
+def openai_to_messages(req: dict, *, allow_late_system: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
     """OpenAI Chat Completions -> (template messages, template tools, template kwargs)."""
     messages = []
     for m in _object_list(req.get("messages"), "messages"):
@@ -745,8 +745,15 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         kwargs["enable_thinking"] = False
     if kwargs.get("enable_thinking") is False:
         kwargs = {"enable_thinking": False}
-    kwargs.update(preserve_kwargs(template_kw.get("preserve_reasoning")))
-    return _late_system_to_user(messages), tools, kwargs
+    # Only a client explicitly selecting the template mode owns the placement of late system instructions.
+    keep_system = allow_late_system and isinstance(template_kw.get("dsh_neutral"), bool)
+    if keep_system and template_kw["dsh_neutral"]:
+        kwargs["dsh_neutral"] = True
+    preserve = template_kw.get("preserve_reasoning")
+    if keep_system:
+        preserve = template_kw.get("preserve_thinking", preserve)
+    kwargs.update(preserve_kwargs(preserve))
+    return (messages if keep_system else _late_system_to_user(messages)), tools, kwargs
 
 
 BILLING_HEADER = "x-anthropic-billing-header:"

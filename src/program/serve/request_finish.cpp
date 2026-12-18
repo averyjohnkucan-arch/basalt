@@ -59,7 +59,14 @@ Flow Request::complete() {
     runtime_.ckd_finish();
     // A stopped read still owns the cells before its completed checkpoints. Rewind its running state before its
     // slot keeps them, rather than holding those checkpoints with an invalid live conversation (which no park moves out).
-    if (cancelled && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
+    // Discard all generated KV after a steered response. Only the neutral prompt may be reused.
+    if (steer_decode) {
+        set_cvec();
+        runtime_.live_ok = false;
+        runtime_.live.clear();
+        runtime_.live_imgs.clear();
+    }
+    if ((cancelled || steer_decode) && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
         if (const ConvCheckpoint* c = stopped_prompt_checkpoint(runtime_.checks)) {
             if (!checkpoint_mount(*c)) {
                 basalt::log::warn("basalt serve", "restoring a stopped prompt checkpoint failed (%s); the slot's prefix is dropped",

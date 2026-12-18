@@ -219,6 +219,22 @@ int64_t pread(int fd, void* dst, size_t n, uint64_t off) {
     return (int64_t) got;
 }
 
+std::string file_version(const std::string& path) {
+    HANDLE h = CreateFileW(to_wide_path(path).c_str(), FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION f{};
+    FILE_BASIC_INFO basic{};
+    const bool ok = GetFileInformationByHandle(h, &f) &&
+                    GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic));
+    CloseHandle(h);
+    if (!ok) return {};
+    return std::to_string(f.dwVolumeSerialNumber) + "/" + std::to_string(f.nFileIndexHigh) + "/" +
+           std::to_string(f.nFileIndexLow) + "/" + std::to_string(basic.LastWriteTime.QuadPart) + "/" +
+           std::to_string(basic.ChangeTime.QuadPart);
+}
+
 bool file_size(const std::string& path, uint64_t& out) {
     WIN32_FILE_ATTRIBUTE_DATA d{};
     if (!GetFileAttributesExW(to_wide_path(path).c_str(), GetFileExInfoStandard, &d)) return false;
@@ -358,6 +374,19 @@ std::string temp_dir() {
 
 int64_t pread(int fd, void* dst, size_t n, uint64_t off) {
     return (int64_t) ::pread(fd, dst, n, (off_t) off);
+}
+
+std::string file_version(const std::string& path) {
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return {};
+#ifdef __APPLE__
+    const auto m = st.st_mtimespec, c = st.st_ctimespec;
+#else
+    const auto m = st.st_mtim, c = st.st_ctim;
+#endif
+    return std::to_string(st.st_dev) + "/" + std::to_string(st.st_ino) + "/" +
+           std::to_string(m.tv_sec) + "/" + std::to_string(m.tv_nsec) + "/" +
+           std::to_string(c.tv_sec) + "/" + std::to_string(c.tv_nsec);
 }
 
 bool file_size(const std::string& path, uint64_t& out) {

@@ -50,6 +50,7 @@ constexpr int kMtpChainMax = 16;
 /// The drafter's files: the `mtp/...` sections of a .basalt.
 struct MtpFiles {
     FileRange dense, index, experts, draft_vocab;   ///< dense, dense.index, experts, draft_vocab (optional)
+    std::string vocab_text;
     static MtpFiles from(const ModelSources& s) {
         MtpFiles f;
         f.dense = s.mtp_dense;
@@ -486,7 +487,8 @@ private:
     uint8_t* proxy_ = nullptr;      ///< a 2-bit copy of the draft head's leading rows (n_tier1_), for the two-stage argmax
     void* proxy_scratch_ = nullptr;
     unsigned long long* gstamp_ = nullptr;   ///< --profile: the round's first and the draft's last GPU time
-    FileRange draft_vocab_;   ///< the draft head's token subset, when the files have one
+    std::vector<int32_t> draft_ids_;   ///< Embedded token subset or the original published Qwen4 text list.
+    bool external_qwen_vocab_ = false;
     int64_t window_ = 0;        // attention over the last window_ cells (0 = every cell)
     int64_t prompt_len_ = 0;
     float* probs_ = nullptr;

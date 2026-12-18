@@ -152,6 +152,7 @@ public:
     const WeightRef* find(const std::string& name) const;
     /// Point a row at another device form that stands for the tensor (an 8-bit copy keyed by its own address,
     /// hc_fused.hpp's hc8_adopt); its readers resolve that form.  False when there is no such row.
+    bool bind_compute_operand(const std::string& name, const void* data);
     bool rebind(const std::string& name, const void* data);
     /// Add a row the dense pool does not hold: an E4M3 matrix with its codes [ne1][ne0] at `codes` and its BF16 row
     /// scales [ne1] at `scales` (WeightRef::fp8_scales), both on the table's device; both null: a row this device does

@@ -55,7 +55,7 @@ int vision(Context& context) {
             pio.keepalive_window_s = 60.0;
             if (pio.mode != basalt::kernels::PleIo::Direct) pio.keepalive_ms = 0;
         }
-        if (!ple_table.open(o.model, err, pio)) {
+        if (!ple_table.open(context.srcs->ple_shard.empty() ? o.model : context.srcs->ple_shard, err, pio)) {
             return fatal_start_error(err);
         }
         // a token's sixteen rows are one hidden-wide vector: the table's row width is the model's (n_embd / 16)
@@ -159,6 +159,10 @@ int vision(Context& context) {
             return 1;
         }
         mp.release();
+        if (o.qwen_vision_resident && !vis_enc.keep_weights_on_device(verr)) {
+            basalt::log::error("basalt", "resident GPU vision: %s", verr.c_str());
+            return 1;
+        }
         void* tmp = nullptr;
         const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
         if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
@@ -178,7 +182,10 @@ int vision(Context& context) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;
         }
-        basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
+        if (o.qwen_vision_resident)
+            basalt::log::info("basalt serve", "physical CUDA0 vision weights: %llu bytes, image scratch up to %.2f GiB",
+                              (unsigned long long) vis_enc.weights_bytes(), (double) tmp_bytes / 1073741824.0);
+        else basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
                              "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
                      (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
                      std::chrono::duration<double>(Clock::now() - t0).count());

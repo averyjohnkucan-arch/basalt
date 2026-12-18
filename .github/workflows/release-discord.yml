@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   announce:
+    if: github.repository == 'jesdga95/basalt'
     runs-on: ubuntu-24.04
     steps:
       - name: Post to Discord

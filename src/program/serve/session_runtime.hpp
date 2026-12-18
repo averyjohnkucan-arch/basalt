@@ -37,6 +37,16 @@ namespace basalt::program::serve {
 
 constexpr int32_t kEmbeddingsMagic = 0x31455653;
 
+// Only the dedicated decode vectors are safe for neutral checkpoint sharing.
+inline bool decode_only_vector(const basalt::model::ModelDesc& desc, const CommonOptions& o) {
+    if (o.batch > 1 || o.control_vector.mode != 1 || o.control_vector.files.size() != 1) return false;
+    const auto& name = o.control_vector.files.front().first;
+    if (desc.arch == "deepseek41") return name.ends_with("/deepseek-1214-decode-direction.gguf");
+    if (desc.arch != "qwen4exp") return false;
+    return (desc.n_layers == 48 && desc.n_embd == 2560 && name.ends_with("/flash-next-decode-direction.gguf")) ||
+           (desc.n_layers == 40 && desc.n_embd == 2048 && name.ends_with("/qwen4-35b-decode-direction.gguf"));
+}
+
 class SessionRuntime;
 
 /// A picture's (or a video group's) embedding rows, placed at prompt position `at`, and its grid.
@@ -320,6 +330,13 @@ private:
     Flow complete_begin() override;
     Flow make_room() override;
     bool release_room() override;
+    bool decode_vector_mode() const {
+        return decode_only_vector(rt_.desc(), runtime_.o);
+    }
+    bool cvec_wanted() const override {
+        if (decode_vector_mode()) return false;
+        return req_cvec < 0 ? rt_.session().writer_edit_default() : req_cvec != 0;
+    }
     void set_cvec() override { rt_.session().set_control_vector(want_cvec); }
     bool checkpoint_mount(const ConvCheckpoint& c) override;
     Flow set_sampling() override;

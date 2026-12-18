@@ -36,6 +36,45 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     switch (row.id) {
     case Flag::help: usage(); return 0;
     case Flag::model: o.model = text; break;
+    case Flag::control_vector: o.control_vector.files.push_back({text, 1.0f}); break;
+    case Flag::control_vector_scaled: {
+        // FILE:SCALE, comma-separated; the LAST colon splits
+        std::stringstream list(args.next(row.name));
+        std::string item;
+        while (std::getline(list, item, ',')) {
+            const size_t colon = item.rfind(':');
+            char* end = nullptr;
+            const float sc = colon == std::string::npos ? 0.0f : std::strtof(item.c_str() + colon + 1, &end);
+            if (colon == std::string::npos || colon == 0 || end == item.c_str() + colon + 1 || *end != '\0' || !std::isfinite(sc)) {
+                basalt::log::error("basalt", "--control-vector-scaled: expected FILE:SCALE, got '%s'", item.c_str());
+                return 2;
+            }
+            o.control_vector.files.push_back({item.substr(0, colon), sc});
+        }
+        break;
+    }
+    case Flag::control_vector_layer_range: {
+        int code = 0;
+        model::FlagValue first, last;
+        if (!model::read_number(row.name, args.next(row.name), model::FlagKind::Int, first, code)) return code;
+        if (!model::read_number(row.name, args.next(row.name), model::FlagKind::Int, last, code)) return code;
+        o.control_vector.first = (int) first.number;
+        o.control_vector.last = (int) last.number;
+        break;
+    }
+    case Flag::cvec_mode: o.control_vector.mode = text == "project" ? 0 : 1; break;   // add
+    case Flag::cvec_dir: {
+        const std::string d = args.next(row.name);
+        if (d == "per-layer") o.control_vector.single = -1;
+        else if (d.rfind("single:", 0) == 0) {
+            int code = 0;
+            model::FlagValue layer;
+            if (!model::read_number(row.name, d.c_str() + 7, model::FlagKind::Int, layer, code)) return code;
+            o.control_vector.single = (int) layer.number;
+        }
+        else { basalt::log::error("basalt", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); return 2; }
+        break;
+    }
     case Flag::tokens: {
         if (have_tokens) { basalt::log::error("basalt", "supply one token input only"); return 2; }
         std::string e;
