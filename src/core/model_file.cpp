@@ -22,6 +22,7 @@ namespace basalt::core {
 
 bool FileRange::exists() const {
     if (text) return bytes == text->size();
+    if (held) return true;
     uint64_t sz = 0;
     if (path.empty() || !platform::file_size(path, sz)) return false;
     return offset <= sz && (bytes == 0 || bytes <= sz - offset);
@@ -29,6 +30,7 @@ bool FileRange::exists() const {
 
 uint64_t FileRange::size() const {
     if (text) return text->size();
+    if (held) return held->size();
     uint64_t sz = 0;
     if (path.empty() || !platform::file_size(path, sz) || offset > sz) return 0;
     return bytes != 0 ? bytes : sz - offset;
@@ -70,6 +72,11 @@ bool pread_direct(const std::string& path, void* dst, uint64_t n, uint64_t off) 
 
 bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std::string& err) {
     constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
+    if (r.held) {
+        if (off > r.held->size() || n > r.held->size() - off) { err = "read past the end of " + r.path; return false; }
+        if (n > 0) std::memcpy(dst, r.held->data() + off, (size_t) n);
+        return true;
+    }
     if (r.bytes != 0 && (off > r.bytes || n > r.bytes - off)) { err = "read past the end of a section of " + r.path; return false; }
     if (off > kMaxU64 - r.offset || n > kMaxU64 - (r.offset + off)) { err = "read offset overflows in " + r.path; return false; }
     if (r.text) {
@@ -88,6 +95,10 @@ bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std:
 
 bool read_range(const FileRange& r, std::vector<uint8_t>& out, std::string& err) {
     if (r.text) { out.assign(r.text->begin(),r.text->end()); return true; }
+    if (r.held) {
+        out = *r.held;
+        return true;
+    }
     uint64_t sz = 0;
     if (r.path.empty() || !platform::file_size(r.path, sz)) { err = "cannot open " + r.path; return false; }
     if (r.offset > sz || (r.bytes != 0 && r.bytes > sz - r.offset)) {

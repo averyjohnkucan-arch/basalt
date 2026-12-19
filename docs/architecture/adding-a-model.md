@@ -23,7 +23,11 @@ A model lives in `src/models/<arch>/` and `include/basalt/models/<arch>/`. Share
   every position a window reaches cannot serve a stale row, and neither can a handoff keyed by absolute position that every window
   rewrites (`glm5next`'s MLA latents and indexer pool, and the drafter's kept tail in `mtp_prev_*`, which `mtp_keep_row` selects by
   position and `mtp_rows` overwrites on every drafting window).
-- A dialect in `serve/models/`: prompt rendering, output parsing, stop texts.
+- A dialect in `serve/models/`: prompt rendering, output parsing, stop texts. The effort tiers and default effort in `/v1/models`
+  are read from what the template renders for each client tier, so the dialect lists none: it maps a client tier to its template's
+  level in `effort_level` (and sets `minimal_effort` and `none_effort` when the template has those levels). Add its chat template to
+  `dialect_services()` in `serve/tests/test_reasoning_effort.py` (as a fixture under `serve/tests/fixtures` if the pack's template is
+  not built in); a test fails for a dialect missing there.
 
 Registering it is one word: the id in `BASALT_BUILTIN_MODELS` (`cmake/models.cmake`), which adds it to `-DBASALT_MODELS`
 ([building](../building.md#building-only-some-models)) and to the registration in `src/models/builtin.cpp`. Everything of the model in
@@ -84,10 +88,12 @@ plan subtracts the same buffers from the free memory it reads, each from the pur
 
 What stays apart is memory with no shape: the CUDA runtime's own (streams, graphs, kernel modules, the page tables of
 mapped host memory) and what the start's process holds before it reads the card. The start reads it in its free memory;
-the plan cannot, and names a room larger by that much. `qwen4exp` also counts what its start allocates after the expert
-cache (the verify windows' arenas, the batch windows' graphs, the drafter's bound head) from the fixed figures of
-`runtime_figures.hpp`, where its start sizes them from the loaded weights and sessions (`load/cache_size.cpp`): its room
-differs by those as well.
+the plan cannot, and names a room larger by that much. `qwen4exp` sizes what its start allocates after the expert cache
+with one function both call (`load/late_bytes.hpp`: the verify windows' arenas, the slots' window buffers, the drafter's
+bound head, the checkpoint spare, the mapping of the host memory it locks), from the pack's geometry and the flags; only
+the CUDA runtime's share (the window graphs, the prompt path's handle) comes from the measured figures of
+`runtime_figures.hpp`. Its KV floor's room is cut along the expert cache's own segments (`ExpertCache::segments`) down to
+the slots a prompt loan keeps, as the start's hold cuts it.
 
 A model whose caches are allocated whole at start (`glm5next`, `qwen35` with `--kv-resident`) has no pool and no shape: its
 floor is held already, and `--kv-pool full|N` changes nothing.
