@@ -163,8 +163,10 @@ bool Session::init_card(int card, std::string& err) {
             return false;
         }
     const size_t n = (size_t) g_.n_embd;
-    head_g_.assign((size_t) g_.n_layers * 2 * kMaxWindow * 2, nullptr);   // [lossy][T - 1][layer][with previous tail]
-    tail_g_.assign((size_t) g_.n_layers * kMaxWindow, nullptr);
+    // A captured tail includes the steering launch only when requested. Graph handles are populated lazily.
+    const size_t variants = direction_enabled_[card] ? 2 : 1;
+    head_g_.assign(variants * g_.n_layers * 2 * kMaxWindow * 2, nullptr);   // [steering][lossy][T-1][layer][prev]
+    tail_g_.assign(variants * g_.n_layers * kMaxWindow, nullptr);
     constexpr int W = kMaxWindow;
     // the session's own rows that live with its conversation, in the card's region of it: the logits on the head card,
     // the drafter's feature rows on every card whose target layers tap them

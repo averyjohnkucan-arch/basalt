@@ -216,6 +216,7 @@ void Session::batch_ffn_post(const model::BatchView& v, int layer, void* st) {
     for (int i = 0; i < v.n; ++i) {
         const auto& seg = v.w.segs[(size_t) i];
         const auto* session = static_cast<const Session*>(v.ss[i]);
+        if (!session->direction_on_) continue;
         kernels::cvec_apply(x_ + seg.row0 * stride, layer, seg.rows, stride, nullptr, 0, nullptr, 0,
                             false, st, session->direction_enabled_[card_]);
     }

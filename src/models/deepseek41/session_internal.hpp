@@ -309,10 +309,14 @@ private:
         return true;
     }
 
+    bool steer_layer(int il) const {
+        return direction_on_ && direction_enabled_[card_] && kernels::cvec().covers(il);
+    }
     int graph_row(int T) const { return T - 1; }
     bool run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T = 1);
     bool run_tail(int il, int64_t pos, int T = 1) {
-        return run_graph(tail_g_[(size_t) graph_row(T) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });
+        const size_t bank = steer_layer(il) ? kMaxWindow : 0;
+        return run_graph(tail_g_[(bank + graph_row(T)) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });
     }
     bool step_prompt_tokens(const int32_t* tokens, int n, int64_t pos, const std::function<void(int)>& progress,
                             const std::function<bool()>& stop, std::string& err);
