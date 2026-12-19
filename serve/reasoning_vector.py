@@ -8,9 +8,7 @@ def resolve_vector_effort(req: dict, available: bool) -> dict:
         effort = nested.get("effort")
     if not isinstance(effort, str) or effort.strip().lower() != "refusal":
         return req
-    if not available:
-        raise ValueError("reasoning_effort: refusal requires a loaded control vector")
-    out = {**req, "reasoning_effort": "high", "experimental_speed_projection": True}
+    out = {**req, "reasoning_effort": "high", "experimental_speed_projection": available}
     if isinstance(nested, dict):
         out["reasoning"] = {**nested, "effort": "high"}
     return out

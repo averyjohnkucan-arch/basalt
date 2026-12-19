@@ -16,5 +16,6 @@ class Effort(unittest.TestCase):
         self.assertTrue(resolve_vector_effort({"reasoning_effort": "refusal"}, True)["experimental_speed_projection"])
 
     def test_missing(self):
-        with self.assertRaisesRegex(ValueError, "loaded control vector"):
-            resolve_vector_effort({"reasoning_effort": "refusal"}, False)
+        mapped = resolve_vector_effort({"reasoning_effort": "refusal"}, False)
+        self.assertEqual(mapped["reasoning_effort"], "high")
+        self.assertFalse(mapped["experimental_speed_projection"])
