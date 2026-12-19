@@ -44,7 +44,7 @@ int64_t SessionRequest::most_rows() const {
 // a lookup proposal takes the window when its first token is the drafter's (or the drafter has none) and the policy
 // expects more tokens per ms from it
 void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
-    if (!rt_.sfx || first_window || ppl != nullptr) return;
+    if (!rt_.sfx || first_window || (ppl != nullptr && req_ppl_force == 0)) return;
     const int most = (int) std::min<int64_t>(max_window(), most_rows());
     if (most < 2) return;
     const int k = rt_.sfx->propose(most - 1, sbuf_.data());
@@ -276,6 +276,8 @@ void SessionRequest::retain_image() {
 Flow SessionRequest::prompt_end() {
     rt_.session().admissions_follow(runtime_.admit_hold);
     rt_.session().end_prompt();
+    steer_decode = decode_vector_mode() && req_cvec == 1 && !cancelled;
+    if (steer_decode) rt_.session().set_control_vector(true);
     rt_.session().admissions_follow(false);
     return Flow::proceed;
 }

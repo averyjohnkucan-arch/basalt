@@ -196,12 +196,6 @@ public:
     model::Result kv_back(int64_t positions) override;
     // session_state.cpp
     void kv_trim(int64_t positions) override;
-    uint64_t kv_floor_bytes(int card, int64_t positions) const override {
-        return card >= 0 && card < nc_ ? op_[(size_t) card]->kv_floor_bytes(positions) : 0;
-    }
-    uint64_t kv_floor_after(int card) const override {
-        return card >= 0 && card < nc_ && op_[(size_t) card] ? op_[(size_t) card]->kv_floor_after() : 0;
-    }
     std::string kv_pool_line() const override;
     uint64_t kv_room_wanted(int64_t) override;
     void kv_room_take() override;
@@ -315,10 +309,14 @@ private:
         return true;
     }
 
+    bool steer_layer(int il) const {
+        return direction_on_ && direction_enabled_[card_] && kernels::cvec().covers(il);
+    }
     int graph_row(int T) const { return T - 1; }
     bool run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T = 1);
     bool run_tail(int il, int64_t pos, int T = 1) {
-        return run_graph(tail_g_[(size_t) graph_row(T) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });
+        const size_t bank = steer_layer(il) ? kMaxWindow : 0;
+        return run_graph(tail_g_[(bank + graph_row(T)) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });
     }
     bool step_prompt_tokens(const int32_t* tokens, int n, int64_t pos, const std::function<void(int)>& progress,
                             const std::function<bool()>& stop, std::string& err);

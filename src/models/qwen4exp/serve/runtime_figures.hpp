@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/core/pooled_kv.hpp"
+#include "pool_floor_room.hpp"
 #include "basalt/model/stage_tuner.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
@@ -28,8 +29,6 @@ namespace basalt::models::qwen4exp {
 struct Options;
 namespace serve {
 
-/// The device memory the pool keeps free for batch window graphs beyond the reserve (a few row counts' graphs and commits).
-inline constexpr uint64_t kGraphHeadroom = 4ull * (28ull << 20);
 /// The reserve (MiB) that the pipelined batch's second chain takes beyond the model's spare, on the first card.
 inline constexpr int kPipeReserveMib = 280;
 /// The device memory a slot's set of solo window graphs is charged (every window width's graph and the commit's).
@@ -41,6 +40,16 @@ inline constexpr uint64_t kDraftGraphBytes = 56ull << 20;
 inline constexpr uint64_t kStartRuntimeBytes = 32ull << 20;
 /// The device memory the first prompt read leaves allocated (the prompt path's MMQ scratch and its streams).
 inline constexpr uint64_t kPromptLateBytes = 16ull << 20;
+/// The verify windows' device buffers on one card at the default window of 8 rows (Verifier::arena_bytes, which needs the
+/// loaded weights and session to lay them out), as Qwen4-35B-A3B's start reports them; the dry run counts this figure.
+inline constexpr uint64_t kVerifyArenaBytes = 117ull << 20;
+/// The deferred checkpoint copy's spare running state on the first card (conversation_checkpoint_bytes with its head), as
+/// Qwen4-35B-A3B's start reports it; the dry run counts this figure.
+inline constexpr uint64_t kRunningStateBytes = 64ull << 20;
+/// The device memory the prompt path's cuBLAS handle and the verify windows' kernel tables take on the main card before
+/// its cache is sized (Gemm::prepare_handle, Verifier::prepare_device), as measured on Qwen4-35B-A3B; the dry run counts
+/// this figure.
+inline constexpr uint64_t kPromptHandleBytes = 62ull << 20;
 /// The penalty history's entries: a window of the widest penalty span for every row of the widest verify window.
 inline constexpr size_t kHistSlots = (size_t) basalt::program::serve::Runtime::kPenaltyWindowCap * (size_t) basalt::kernels::kVerifyMaxT;
 

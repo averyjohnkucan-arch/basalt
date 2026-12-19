@@ -620,25 +620,12 @@ void native_iq4_nl_mmvq(const void* weights, const void* x_q8_1, float* y,
     small_mmvq<IQ4NLBlock, 4>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
-// The original Q8_K_XL uses BF16 for its dense projections. Read those values directly.
-__global__ void bf16_weight_q81_matvec(const uint16_t* w,const Q81Block* x,float* y,int width,int rows) {
-    const int row=blockIdx.x, col=blockIdx.y;
-    float sum=0;
-    for (int j=threadIdx.x;j<width;j+=blockDim.x) {
-        const Q81Block& b=x[(size_t)col*(width/32)+j/32];
-        const float a=__half2float(__low2half(b.ds))*(float)b.qs[j%32];
-        sum=fmaf(__uint_as_float((uint32_t)w[(size_t)row*width+j]<<16),a,sum);
-    }
-    __shared__ float partial[128]; partial[threadIdx.x]=sum; __syncthreads();
-    for(int n=64;n>0;n/=2){if(threadIdx.x<n)partial[threadIdx.x]+=partial[threadIdx.x+n]; __syncthreads();}
-    if(threadIdx.x==0) y[(size_t)col*rows+row]=partial[0];
-}
-
 bool native_mmvq_supported(int ggml_type) noexcept {
-    return ggml_type == 30 || ggml_type == 2 || ggml_type == 6 || ggml_type == 7 || ggml_type == 8 || ggml_type == 11 ||
+    return ggml_type == 2 || ggml_type == 6 || ggml_type == 7 || ggml_type == 8 || ggml_type == 11 ||
            ggml_type == 12 || ggml_type == 13 || ggml_type == 14 || ggml_type == 20 ||
            ggml_type == 23 || ggml_type == 42 || ggml_type == 16 || ggml_type == 17 || ggml_type == 18 ||
-           ggml_type == 21 || ggml_type == 22 || ggml_type == 29 || ggml_type == kNativeI8Row;
+           ggml_type == 21 || ggml_type == 22 || ggml_type == 29 || ggml_type == 30 || ggml_type == 46 ||
+           ggml_type == kNativeI8Row;
 }
 
 std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out) {
@@ -649,7 +636,6 @@ std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out) {
     }
     int block_elems, block_bytes;
     switch (ggml_type) {
-    case 30: block_elems = 1; block_bytes = 2; break;
     case 2: block_elems = 32; block_bytes = 18; break;
     case 6: block_elems = 32; block_bytes = 22; break;
     case 7: block_elems = 32; block_bytes = 24; break;
@@ -661,6 +647,8 @@ std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out) {
     case 14: block_elems = 256; block_bytes = 210; break;
     case 23: block_elems = 256; block_bytes = 136; break;
     case 42: block_elems = 64; block_bytes = 18; break;
+    case 30: block_elems = 32; block_bytes = 64; break;
+    case 46: block_elems = 128; block_bytes = 132; break;
     case 16: case 17: case 18: case 21: case 22: case 29:
         block_elems = 256; block_bytes = (int) iq_row_bytes(ggml_type, 256); break;
     default: throw std::invalid_argument("unsupported native MMVQ GGML type");
@@ -679,6 +667,8 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     // the types whose kernels take at most MAX_NCOLS columns run a wider call in tiles of MAX_NCOLS columns: a column's
     // dots are its own, so its bits do not depend on its tile (the weights come from L2 after the first)
     if (ggml_type == kNativeI8Row) return native_i8row_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+    if (ggml_type == 46) return native_mxfp8_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+    if (ggml_type == 30) return native_bf16_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream);
     const bool tiled = ncols > MAX_NCOLS && ggml_type != 7 && ggml_type != 16 && ggml_type != 17 && ggml_type != 18 &&
                        ggml_type != 21 && ggml_type != 22 && ggml_type != 29;
     if (tiled) {
@@ -712,9 +702,6 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     case 2: native_q4_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 6: native_q5_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 7: iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
-    case 30:
-        bf16_weight_q81_matvec<<<dim3(n_out,ncols),128,0,(cudaStream_t)stream>>>((const uint16_t*)weights,(const Q81Block*)x_q8_1,y,n_in,n_out);
-        launch_check(); break;
     case 8: native_q8_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 20: native_iq4_nl_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 11: native_q3_k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;

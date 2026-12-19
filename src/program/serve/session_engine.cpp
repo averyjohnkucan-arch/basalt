@@ -5,6 +5,8 @@
 namespace basalt::program::serve {
 
 int SessionRuntime::init_before_input() {
+    // One-slot launches can use the solo protocol and rewind to the neutral prompt after decode.
+    if (o.batch == 1 && decode_only_vector(model_.desc(), o)) o.batch = 0;
     if (sessions_.size() != (size_t) std::max(o.batch, 1)) {   // the start makes one per slot
         basalt::log::error("basalt serve", "the model has %zu sessions for %d slots", sessions_.size(), std::max(o.batch, 1));
         return 1;
@@ -43,7 +45,9 @@ int SessionRuntime::init_before_input() {
             text += " external-engram " + table;
         }
         const auto& cv = o.control_vector;
-        if (!cv.files.empty()) {
+        const bool neutral_prefix = decode_only_vector(model_.desc(), o);
+        if (neutral_prefix) basalt::log::info("basalt serve", "DSH decode vector: neutral prefill enabled");
+        if (!cv.files.empty() && !neutral_prefix) {
             text += " cvec " + std::to_string(cv.first) + " " + std::to_string(cv.last) + " " +
                     std::to_string(cv.mode) + " " + std::to_string(cv.single);
             for (const auto& [path, scale] : cv.files) {
@@ -139,6 +143,7 @@ int SessionRuntime::init_after_input() {
     kv_ceiling_note();
     std::printf("READY %lld stop\n", (long long) o.max_context);
     std::fflush(stdout);
+    basalt::core::progress_at("idle");
     return 0;
 }
 
@@ -203,6 +208,7 @@ void SessionRuntime::sleep_command(bool down, std::string& e, std::string& reply
 
 int run_session(CommonOptions& o, basalt::core::ModelFile& file, const basalt::model::ModelAdapter& adapter,
                 basalt::model::Started& started) {
+    basalt::core::progress_at("starting the session");
     std::string err;
     SessionRuntime runtime(o, file, err, started);
     const basalt::core::GpuLeftRunningExit left_running;

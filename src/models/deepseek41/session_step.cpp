@@ -188,7 +188,7 @@ bool Session::enqueue_tail(int il, int64_t pos, void* st, int T) {
         add(moe_out_, sh_out_, ffn_sum_, (int) n, st);
     }
     hc_post(ffn_sum_, x2_, coef_f_[il & 1], kHcCoef, T, (int) n, x_, st);
-    if (direction_enabled_[card_] && kernels::cvec().covers(il))
+    if (steer_layer(il))
         kernels::cvec_apply(x_, il, T, kHcMult * n, nullptr, 0, nullptr, 0, false, st, direction_enabled_[card_]);
     dump("l_out", il, pos, x_, 4 * n * sizeof(float));
     return true;
@@ -196,7 +196,9 @@ bool Session::enqueue_tail(int il, int64_t pos, void* st, int T) {
 
 bool Session::run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T) {
     const size_t lossy = lossy_ ? (size_t) g_.n_layers * 2 * kMaxWindow : 0;
-    return run_graph(head_g_[lossy + (((size_t) graph_row(T) * g_.n_layers) + il) * 2 + (with_prev_tail ? 1 : 0)],
+    // A fused head captures the preceding layer's tail too.
+    const size_t bank = with_prev_tail && il > 0 && steer_layer(il - 1) ? (size_t) g_.n_layers * 4 * kMaxWindow : 0;
+    return run_graph(head_g_[bank + lossy + (((size_t) graph_row(T) * g_.n_layers) + il) * 2 + (with_prev_tail ? 1 : 0)],
                      [&]() { return enqueue_head(il, pos, token, stream_, with_prev_tail, T); });
 }
 

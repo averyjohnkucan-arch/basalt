@@ -59,7 +59,14 @@ Flow Request::complete() {
     runtime_.ckd_finish();
     // A stopped read still owns the cells before its completed checkpoints. Rewind its running state before its
     // slot keeps them, rather than holding those checkpoints with an invalid live conversation (which no park moves out).
-    if (cancelled && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
+    // Discard all generated KV after a steered response. Only the neutral prompt may be reused.
+    if (steer_decode) {
+        set_cvec();
+        runtime_.live_ok = false;
+        runtime_.live.clear();
+        runtime_.live_imgs.clear();
+    }
+    if ((cancelled || steer_decode) && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
         if (const ConvCheckpoint* c = stopped_prompt_checkpoint(runtime_.checks)) {
             if (!checkpoint_mount(*c)) {
                 basalt::log::warn("basalt serve", "restoring a stopped prompt checkpoint failed (%s); the slot's prefix is dropped",
@@ -98,8 +105,9 @@ Flow Request::complete() {
         basalt::platform::MemoryStalls stalls;
         (void) basalt::platform::ram_guard_level(&avail, &floor, &stalls);
         // what the engine grew by since it was ready, and what the rest of the drop in free RAM went to
-        const uint64_t rss = (uint64_t) basalt::platform::process_memory().rss_mib << 20;
-        const uint64_t own = rss > runtime_.ready_rss ? rss - runtime_.ready_rss : 0;
+        const uint64_t footprint = (uint64_t) basalt::platform::process_memory().footprint_mib << 20;
+        const uint64_t own = runtime_.ready_footprint > 0 && footprint > runtime_.ready_footprint
+                                 ? footprint - runtime_.ready_footprint : 0;
         const uint64_t drop = runtime_.ready_avail > avail ? runtime_.ready_avail - avail : 0;
         const std::string msg = basalt::platform::ram_stop_message(avail, floor, basalt::platform::ram_hard_floor(floor),
                                                                    stalls, drop > own ? drop - own : 0, own);
