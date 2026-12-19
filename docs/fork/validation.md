@@ -1,6 +1,6 @@
 # Validating a change from this fork
 
-Use the [engine guide](README.md) to locate the change. These checks separate fork maintenance from evidence for a single upstream change. The four-slot smoke test shows concurrent progress on one profile. It says nothing about throughput versus the maintainer's latest engine, behavior at full pool pressure, or equivalent output across precisions.
+Use the [engine guide](README.md) to locate the change. These checks separate fork maintenance from evidence for a single upstream change. The prior four-slot smoke test covered one profile on the earlier packaged build. See the [new direction test plan](neutral-prefill.md) for this revision. It says nothing about throughput versus the maintainer's latest engine, behavior at full pool pressure, or equivalent output across precisions.
 
 ## Reproduce the CPU checks
 
@@ -12,18 +12,18 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DBASALT_MODELS=all -DCMAKE_CUDA_ARCHITECTURES=120a \
   -DBUILD_TESTING=ON -DBASALT_PYTHON_ENV=OFF
 cmake --build build --parallel 3 --target \
-  kv_pool_test kv_floor_test pool_floor_room_test batch_window_test \
+  basalt neutral_decode_test kv_pool_test kv_floor_test pool_floor_room_test batch_window_test \
   conversation_store_test expert_layout_test tier_policy_test \
   engram_rows_test qwen4exp_dflash2_checks_test
 ctest --test-dir build -L '^cpu$' --output-on-failure \
-  -R '^(kv_pool_test|kv_floor_test|pool_floor_room_test|batch_window_test|conversation_store_test|expert_layout_test|tier_policy_test|engram_rows_test|qwen4exp_dflash2_checks_test)$'
-python3 -m unittest -v serve.tests.test_reasoning_vector \
+  -R '^(neutral_decode_test|kv_pool_test|kv_floor_test|pool_floor_room_test|batch_window_test|conversation_store_test|expert_layout_test|tier_policy_test|engram_rows_test|qwen4exp_dflash2_checks_test)$'
+python3 -m unittest -v serve.tests.test_reasoning_vector serve.tests.test_vector_protocol \
   serve.tests.test_qwen4_dialect serve.tests.test_modelfile serve.tests.test_config \
   serve.tests.test_parallel.ParallelService.test_an_admission_without_kv_room_waits_for_a_slot_to_end \
   serve.tests.test_parallel.ParallelService.test_a_request_without_kv_room_is_not_passed_by_a_newer_one
 ```
 
-The two parallel-service tests simulate a native wait reply. They check retry and ordering. They do not fill a GPU. The effort tests check translation and input immutability, not numerical isolation. The disk tests exercise identifiers with changed file contents, reversed shard order, missing or empty files and distinct scales. A real restart test is still required.
+The two parallel-service tests simulate a native wait reply. They check retry and ordering. They do not fill a GPU. The effort and protocol tests check rendering, dispatch, error delivery and capability changes across restarts. The native mock checks snapshot ownership, restoration order, image identity, discard and failure paths. The disk tests exercise identifiers with changed file contents, reversed shard order, missing or empty files and distinct scales. A real restart test is still required.
 
 ## What to isolate for review
 

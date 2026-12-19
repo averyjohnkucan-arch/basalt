@@ -1,18 +1,19 @@
 # What the 1214 fork changes
 
-This guide covers the native engine embedded in the four-slot DSH release. Start with the [validation plan](validation.md) before making a performance or quality claim. The test commits on this branch do not change the executable.
+This fork integrates Basalt 0.10.0 with the 1214 changes. The [neutral prefill guide](neutral-prefill.md) explains the request contract, rollout gate and remaining device tests. The [validation plan](validation.md) covers other changes.
 
 | Reference | What it identifies |
 | --- | --- |
-| [59787d9](https://github.com/jesdga95/basalt/commit/59787d920957dfb0882f0c6d98cec6ee2b62dfc5) | Common ancestor. Compare this tree with the fork to isolate local edits. |
+| [59787d9](https://github.com/jesdga95/basalt/commit/59787d920957dfb0882f0c6d98cec6ee2b62dfc5) | Historical base of the packaged 1214 build. |
 | [3376af4](https://github.com/averyjohnkucan-arch/basalt/commit/3376af476d55ee7916015ff5a85d656ebbd6dc5e) | Native source packaged as 0.7.3-dsh.1214.4. Six commits since the common ancestor. |
-| [a467835](https://github.com/jesdga95/basalt/commit/a467835498c0d644c2c38abdc5c219f3f5843ffd) | Maintainer snapshot reviewed on 2026-12-19. Its 744 intervening commits include new kernel and model work. Recheck the current tree before porting. |
+| [db6b08c](https://github.com/jesdga95/basalt/commit/db6b08c1afeb9d8e8b59e04d5c8df25908e80ad3) | Maintainer revision integrated on 2026-12-19. |
+| [d1c25a7](https://github.com/averyjohnkucan-arch/basalt/commit/d1c25a73b468073d49f08c593cbcf3341d1250c0) | Integrated base including compatibility corrections. Compare this commit to the branch tip to isolate neutral prefill. |
 
-The first local commit combines many features. A direct diff between the latest tips also shows upstream additions as deletions. Use the common ancestor for attribution and current upstream for deciding what is still needed.
+To review the cumulative delta against the maintainer source, run
 
 ```sh
-git diff --stat 59787d920957dfb0882f0c6d98cec6ee2b62dfc5 3376af476d55ee7916015ff5a85d656ebbd6dc5e
-git log --reverse --oneline 59787d9..3376af4
+git diff --stat db6b08c1afeb9d8e8b59e04d5c8df25908e80ad3 HEAD
+git log --first-parent --oneline d1c25a73b..HEAD
 ```
 
 ## Memory and scheduling
@@ -37,7 +38,7 @@ Upstream already has Qwen vectors and a request switch. This fork adds DeepSeek 
 
 The [request translator](../../serve/reasoning_vector.py) maps the fork's effort alias to high reasoning with optional steering. The [handler](../../serve/handler.py) gates this on dialect and endpoint. An absent vector leaves high reasoning available. The explicit top-level effort wins over nested effort. The translator copies nested request data on the alias path. Keep UI labels and policy in the client for an upstream port.
 
-**Important limitation.** [decode_only_vector](../../src/program/serve/session_runtime.hpp) rejects batches larger than one and checks the additive mode, file count, filename and model geometry. Eligible solo requests can read an unsteered prompt, enable the direction for decode and discard generated state afterward. Concurrent sessions cannot assume the same neutral-prefix optimization. Never remove that guard without checking per-slot restoration, partial cancellation and graph reuse. [PR #3243](https://github.com/jesdga95/basalt/pull/3243) already covers DeepSeek control vectors. Review its current state before submitting any extension.
+The [native policy](../../src/program/serve/session_engine.cpp) requires a dedicated additive asset and checks each session's capabilities. Batched neutral prefill is experimental. See the [opt-in and cache rules](neutral-prefill.md) before testing. The related [maintainer PR #3243](https://github.com/jesdga95/basalt/pull/3243) covers DeepSeek control vectors. Review overlap again before proposing an upstream change. This fork binds intent to a request, gates each segment and restores the neutral prefix after a private decode.
 
 ## Other model changes
 
