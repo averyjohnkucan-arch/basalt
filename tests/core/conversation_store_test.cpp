@@ -68,6 +68,12 @@ int main() {
         CHECK(basalt::core::conversation_store_input(a, 1e-7f) != basalt::core::conversation_store_input(a, 2e-7f));
         std::ofstream(a, std::ios::binary) << "other";
         CHECK(initial != basalt::core::conversation_store_input(a));
+        // An empty sidecar must disable reuse, even when its path has not changed.
+        std::ofstream(b, std::ios::binary | std::ios::trunc).close();
+        CHECK(basalt::core::conversation_store_input(b).empty());
+        CHECK(conversation_store_sources({a, b}, {}).empty());
+        CHECK(conversation_store_sources({a}, b).empty());
+        CHECK(conversation_store_sources({}, b).empty());
         CHECK(basalt::platform::remove_file(a));
         CHECK(basalt::platform::remove_file(b));
         CHECK(basalt::core::conversation_store_input(a).empty());
