@@ -266,7 +266,6 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                  env: dict | None = None, lazy: bool = False):
         self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
         self.model_path = flag_value(args, "--model") or ""
-        self.has_reasoning_vector = any(flag_value(args, key) for key in ("--control-vector", "--control-vector-scaled"))
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
 
@@ -631,7 +630,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
 
     def _restart(self, tries):
         # A solo start omits batch_slots and a full grant omits the reason for a reduction.
-        info = {k: v for k, v in self.info.copy().items() if not k.startswith("batch_slots")}
+        info = {k: v for k, v in self.info.copy().items() if not k.startswith("batch_slots") and k != "decode_cvec"}
         with self.slot_cv:
             self.starting = True                 # prepare() answers 503 meanwhile
         self.loading, self.load_status = True, {}

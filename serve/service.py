@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Iterator
 
+from serve.reasoning_vector import DecodeRequest
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call
@@ -54,6 +55,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         (serve/api/logprobs.py)."""
         if live is not None:
             live.thinking = bool(thinking)
+        private_direction = isinstance(sampling, DecodeRequest)
         spec = (sampling or {}).get(GRAMMAR_KEY)
         if not thinking and self.grammar_engine and (self.dialect.thinks_in_blocks or (
                 self.dialect.grammar_bans_thinking and isinstance(spec, dict))):
@@ -237,8 +239,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}
                         pass_last0 = getattr(self.engine, "last", None)
+                        if private_direction:
+                            pass_sampling = DecodeRequest(pass_sampling or {}, experimental_speed_projection=False)
                         gen = self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
-
                                                    session=session, **more) if emb \
                             else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more)
                         n_pass0 = n

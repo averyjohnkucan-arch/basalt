@@ -6,6 +6,7 @@ import time
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied, EngineError
+from serve.reasoning_vector import bind_vector
 from serve.prompt import PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
 from serve.engine.process_lines import request_err
@@ -56,14 +57,15 @@ class EngineSolo:
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
+        keys = self.sampling_keys(bind_vector(sampling, run.info))
         if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""
-            payload = (f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{clip} "
+            payload = (f"GENT {int(max_new)}{keys}{clip} "
                        f"{len(body.encode('utf-8'))}{text.header_words()}\n{body}")
         else:
-            head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
-                f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
+            head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else \
+                f"GEN {int(max_new)}{keys}"
             payload = f"{head} {','.join(str(int(t)) for t in ids)}\n"
         # A generator can be resumed or closed after restart. Keep both directions on its original child.
         proc, wlock, lines = run.proc, run.wlock, run.lines

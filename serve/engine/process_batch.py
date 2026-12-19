@@ -7,6 +7,7 @@ import time
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
+from serve.reasoning_vector import DecodeRequest, bind_vector
 from serve.prompt import PromptText, room_error
 
 
@@ -44,9 +45,7 @@ class EngineBatch:
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, stamps=None):
-        keys = self.sampling_keys(sampling or {})
-        if isinstance(ids, PromptText) and ids.clip:
-            keys += " clip=1"
+        dispatch_run = None
         out: list[int] = []
         pending: list[int] = []
         cap_limit = left = int(max_new)
@@ -70,7 +69,23 @@ class EngineBatch:
                 epoch = snap
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
+            nonlocal dispatch_run
+            if isinstance(sampling, DecodeRequest):
+                dispatch_run = self._run
+                if held["gen"] != self.gen:
+                    raise EngineDied("the engine changed before decode admission")
+                keys = self.sampling_keys(bind_vector(sampling, dispatch_run.info))
+            else:
+                keys = self.sampling_keys(sampling or {})
+            if isinstance(ids, PromptText) and ids.clip:
+                keys += " clip=1"
             return keys + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")
+
+        def send_run(head):
+            if dispatch_run is None:
+                self._send(f"{head} {ref()}")
+            else:
+                self._send(f"{head} {ref()}", target=(dispatch_run.proc, dispatch_run.wlock))
 
         def can_yield() -> bool:
             return not embeddings or self.info.get("prefill_yield_media") == 1
@@ -161,7 +176,7 @@ class EngineBatch:
                         head = f"GENI {left}{gen_keys()} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}"
                     self._reset_read()
                     resume_synced = False
-                    self._send(f"{head} {ref()}")
+                    send_run(head)
                     if stamps is not None:                  # a solo run reads the prompt at once
                         stamps.setdefault("admitted", time.time())
                     run0, run_size, yield_sent = len(out), size(), False
@@ -327,7 +342,7 @@ class EngineBatch:
                         self._reset_read()
                         resume_synced = False
                         admit0 = len(out)
-                        self._send(f"{head} {ref()}")
+                        send_run(head)
                         # admitted from here, unless the KV pool sends it back to wait (below)
                         stamped = stamps is not None and "admitted" not in stamps
                         if stamped:
