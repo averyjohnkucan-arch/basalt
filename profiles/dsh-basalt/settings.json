@@ -1,0 +1,9 @@
+{
+  "runtimeDir": "@RUNTIME@",
+  "coresKeptFree": 2,
+  "python": "@PYTHON@",
+  "modelDir": "@MODELS@",
+  "qwen4PresetsVersion": 5,
+  "qwenModelRoot": "@MODELS@",
+  "profileBudgetsVersion": 1
+}

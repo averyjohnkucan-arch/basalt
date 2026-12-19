@@ -1,18 +1,18 @@
 # What the 1214 fork changes
 
-This fork integrates Basalt 0.10.0 with the 1214 changes. The [neutral prefill guide](neutral-prefill.md) explains the request contract, rollout gate and remaining device tests. The [validation plan](validation.md) covers other changes.
+This fork integrates Basalt 0.10.0 with the 1214 changes. The [DSH profile snapshot](../../profiles/dsh-basalt/README.md) preserves the settings and source pin of the deployed 1214.4 runtime. The [neutral prefill guide](neutral-prefill.md) explains the request contract, rollout gate and remaining device tests. The [validation plan](validation.md) covers other changes.
 
 | Reference | What it identifies |
 | --- | --- |
 | [59787d9](https://github.com/jesdga95/basalt/commit/59787d920957dfb0882f0c6d98cec6ee2b62dfc5) | Historical base of the packaged 1214 build. |
 | [3376af4](https://github.com/averyjohnkucan-arch/basalt/commit/3376af476d55ee7916015ff5a85d656ebbd6dc5e) | Native source packaged as 0.7.3-dsh.1214.4. Six commits since the common ancestor. |
-| [db6b08c](https://github.com/jesdga95/basalt/commit/db6b08c1afeb9d8e8b59e04d5c8df25908e80ad3) | Maintainer revision integrated on 2026-12-19. |
-| [d1c25a7](https://github.com/averyjohnkucan-arch/basalt/commit/d1c25a73b468073d49f08c593cbcf3341d1250c0) | Integrated base including compatibility corrections. Compare this commit to the branch tip to isolate neutral prefill. |
+| [db6b08c](https://github.com/jesdga95/basalt/commit/db6b08c1afeb9d8e8b59e04d5c8df25908e80ad3) | Maintainer revision used for neutral prefill integration. |
+| [d1c25a7](https://github.com/averyjohnkucan-arch/basalt/commit/d1c25a73b468073d49f08c593cbcf3341d1250c0) | Integrated base including compatibility corrections. Compare this commit to ff95986c7 to isolate neutral prefill. |
 
-To review the cumulative delta against the maintainer source, run
+The later profile snapshot also includes upstream changes through [2773fd4](https://github.com/jesdga95/basalt/commit/2773fd4cb31250a05cdabae04873f74edb2360bb). To review the fork against that source, run
 
 ```sh
-git diff --stat db6b08c1afeb9d8e8b59e04d5c8df25908e80ad3 HEAD
+git diff --stat 2773fd4cb31250a05cdabae04873f74edb2360bb HEAD
 git log --first-parent --oneline d1c25a73b..HEAD
 ```
 
