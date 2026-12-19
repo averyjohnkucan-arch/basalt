@@ -1,4 +1,6 @@
-# Basalt 0.7.3 merged engine
+# Earlier Basalt 0.7.3 integration
+
+This page describes the earlier merge. See the [1214 fork guide](docs/fork/README.md) for the later engine and the boundaries of each feature.
 
 The original fork at `27fab8d14f0c` used a standalone snapshot of the 0.7.2 source at `0a603b553c8f`. The snapshot and upstream have no common Git ancestor. This merge keeps both histories and uses the tested all-model implementation based on [upstream 0.7.3](https://github.com/jesdga95/basalt/commit/e26fa1a5c0d0be8f45979a79dd5426b8b32ccedc).
 
