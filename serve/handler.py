@@ -762,7 +762,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
-                if path in ("/v1/chat/completions", "/v1/responses", "/apply-template"):
+                if (path in ("/v1/chat/completions", "/v1/responses", "/apply-template")
+                        and getattr(self.svc.dialect, "vector_effort", False)):
                     req = resolve_vector_effort(req, getattr(self.svc.engine, "has_reasoning_vector", False))
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
