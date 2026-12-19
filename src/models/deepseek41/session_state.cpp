@@ -1,14 +1,13 @@
 // src/models/deepseek41/session_state.cpp - Session state: running state, memory limits, expert counts and map, cell save and restore, KV trim and room.
 #include "models/deepseek41/session_internal.hpp"
 
-#include <stdexcept>
 
 namespace basalt::models::deepseek41 {
 
 model::Result Session::running_state(int64_t pos, bool save, core::RunningState& s) {
     if (!ops_) return {model::Status::NotImplemented, "no state yet"};
     if (save) {
-        if (!prefillp::may_save(pos, whole_from_)) return {model::Status::Error, kSkippedRows};
+        if (!prefillp::may_save(pos, whole_from_)) return {model::Status::Refused, kSkippedRows};
         sync_rewind(pos);
     }
     op_[(size_t) 0]->turn_regions(s.regions);
@@ -104,16 +103,31 @@ bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vecto
     return core::tier_map(tiers(), total, homes, routed);
 }
 
-void Session::set_control_vector(bool on) {
-    if (!has_control_vector() || on == direction_on_) return;
+model::Result Session::drain_decode_vector() {
+    core::OnDevice here(m_.card_device(0));
+    std::string e;
+    if (drafter_ && !drafter_->drain_for_rewind(e)) return {model::Status::Error, e};
+    // The batch driver already joined the forward stream. Also cover cancellation without a final window.
+    for (const auto st : {stream_, mix_st_, eng_st_, row_st_}) {
+        if (st && cudaStreamSynchronize(st) != cudaSuccess)
+            return {model::Status::Error, "deepseek41: cannot drain the session before rewind"};
+    }
+    drop_row0();
+    if (!direction_on_) holding_ = false;   // a preemption drain alone must preserve a pending draft
+    return {};
+}
+
+model::Result Session::set_control_vector(bool on) {
+    if (!has_control_vector() || on == direction_on_) return {};
     for (int c = 0; c < nc_; ++c) {
         core::OnDevice here(m_.card_device(c));
         const auto st = stream_on(c);
         if (cudaMemsetAsync(direction_enabled_[c], on ? 1 : 0, sizeof(int), st) != cudaSuccess ||
             cudaStreamSynchronize(st) != cudaSuccess)
-            throw std::runtime_error("cannot switch the session control vector");
+            return {model::Status::Error, "cannot switch the session control vector"};
     }
     direction_on_ = on;
+    return {};
 }
 
 std::string Session::info_words() const {

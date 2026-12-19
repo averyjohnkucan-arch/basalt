@@ -354,7 +354,8 @@ bool Session::step_impl(const int32_t* tokens, int T, int64_t pos, bool want_out
             }
             if (!hand_off_rows(T)) return false;
             // the drafter's rows on the head card must not change while one stage still reads them
-            if (drafter_ && drafter_card_ == head_) drafter_->after_staging(stream_on(head_));
+            if (drafter_ && drafter_card_ == head_ && !drafter_->after_staging(stream_on(head_)))
+                return fail("DSpark: staging wait failed");
             set_card(head_);
             st = stream_;
             if (drafter_ && drafter_card_ == head_ && !carry_feature_slots(*this, T, 0, head_)) return false;
@@ -363,8 +364,9 @@ bool Session::step_impl(const int32_t* tokens, int T, int64_t pos, bool want_out
         // the window's first taps on this card's rows wait for the last staging to have read them, and for the
         // last window's taps to have crossed the cut
         if (drafter_ && il == feat_first_on_[(size_t) card_run]) {
-            if (card_run == drafter_card_) drafter_->after_staging(stream_);
-            else if (split_) DS_CUDA(cudaStreamWaitEvent(stream_, feat_xfer_ev_on(drafter_card_), 0));
+            if (card_run == drafter_card_) {
+                if (!drafter_->after_staging(stream_)) return fail("DSpark: staging wait failed");
+            } else if (split_) DS_CUDA(cudaStreamWaitEvent(stream_, feat_xfer_ev_on(drafter_card_), 0));
         }
 
         // Engram
@@ -406,7 +408,7 @@ bool Session::step_impl(const int32_t* tokens, int T, int64_t pos, bool want_out
                 // last staging that still reads the drafter's rows
                 const bool crossed = split_ && drafter_card_ == 0 && card_run == 1;
                 if (crossed) {
-                    drafter_->after_staging(stream_on(drafter_card_));
+                    if (!drafter_->after_staging(stream_on(drafter_card_))) return fail("DSpark: staging wait failed");
                     if (!carry_feature_slots(*this, T, 1, 0)) return false;
                 }
                 if (card_run == drafter_card_ || crossed) {

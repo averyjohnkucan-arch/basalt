@@ -255,7 +255,8 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
         if (allow_cross_stage && split_ && il == xcut_) {   // card 0's part ends here: its last expansion lands on card 0, then the rows cross
             batch_ffn_post(v, xcut_ - 1, st);
             if (!hand_off_rows(R)) return false;
-            if (drafter_ && drafter_card_ == head_) drafter_->after_staging(stream_on(head_));   // the last staging has read the head's rows
+            if (drafter_ && drafter_card_ == head_ && !drafter_->after_staging(stream_on(head_)))
+                return fail("DSpark: staging wait failed");
             set_card(head_);
             st = stream_;
             if (lossy_) lossy_->publish_held(stream_);
@@ -284,8 +285,9 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
             // the batch's first taps on this card's rows wait for the last staging to have read them, and for the
             // last window's taps to have crossed the cut
             if (il == feat_first_on_[(size_t) card]) {
-                if (card == (size_t) drafter_card_) drafter_->after_staging(stream_);
-                else if (split_ && allow_cross_stage) DS_CUDA(cudaStreamWaitEvent(stream_, feat_xfer_ev_on(drafter_card_), 0));
+                if (card == (size_t) drafter_card_) {
+                    if (!drafter_->after_staging(stream_)) return fail("DSpark: staging wait failed");
+                } else if (split_ && allow_cross_stage) DS_CUDA(cudaStreamWaitEvent(stream_, feat_xfer_ev_on(drafter_card_), 0));
             }
             if (const int slot = drafter_->feature_slot(il); slot >= 0)
                 for (int i = 0; i < v.n; ++i)
@@ -356,7 +358,7 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
             // drafter; flush_features() injects every session's taps cleanly on card 0 during draft_batch().
             const bool crossed = allow_cross_stage && split_ && drafter_card_ == 0 && card == 1;
             if (crossed) {
-                drafter_->after_staging(stream_on(drafter_card_));
+                if (!drafter_->after_staging(stream_on(drafter_card_))) return fail("DSpark: staging wait failed");
                 if (!carry_feature_slots(*s, rows(v.n - 1), 1, 0)) return false;
             }
             if (card == (size_t) drafter_card_ || crossed) {

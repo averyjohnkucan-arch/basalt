@@ -179,7 +179,14 @@ public:
     double off_card_expert_share() const override;
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     bool has_control_vector() const { return direction_enabled_[0] != nullptr; }
-    void set_control_vector(bool on) override;
+    model::Result set_control_vector(bool on) override;
+    bool dedicated_decode_vector(const model::ModelDesc&, const std::string& path) const override {
+        return has_control_vector() && path.ends_with("/deepseek-1214-decode-direction.gguf");
+    }
+    bool independent_decode_vector() const override {
+        return nc_ == 1 && !split_ && has_control_vector() && !batch_captured() && !copies_cells() && prompt_fold_window() == 1;
+    }
+    model::Result drain_decode_vector() override;
     std::string info_words() const override;
     size_t cells_bytes(int64_t positions) const override;
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;

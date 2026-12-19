@@ -314,9 +314,16 @@ public:
     /// A logit bias (device copy, n_vocab floats) for the next draws; null clears it.
     virtual Result set_logit_bias(const float* bias) { (void) bias; return {Status::NotImplemented, "this model takes no logit bias"}; }
     /// The control vector the engine loaded (`--control-vector-scaled`): the requests from here run with it (`on`) or
-    /// as the stock model. Called between requests, before the prompt is read; a model without one ignores it.
+    /// as the stock model. The server switches before reading a prompt. Sessions with independent decode
+    /// steering can also switch at the anchor, at resume and before a neutral rewind.
     virtual bool writer_edit_default() const { return true; }
-    virtual void set_control_vector(bool on) { (void) on; }
+    virtual Result set_control_vector(bool on) { (void) on; return {}; }
+    /// Does this additive asset match the model's dedicated decode-only convention?
+    virtual bool dedicated_decode_vector(const ModelDesc&, const std::string&) const { return false; }
+    /// Can this session independently switch its additive direction at the decode anchor and rewind safely?
+    virtual bool independent_decode_vector() const { return false; }
+    /// Join asynchronous readers before a private decode's running state or backing is replaced.
+    virtual Result drain_decode_vector() { return {Status::NotImplemented, "no independent decode vector"}; }
     /// Whether a slot's request may carry a logit bias beside other slots' windows (each slot's own bias applies to its windows).
     virtual bool slot_logit_bias() const { return false; }
     /// Draws the token of row `row` of the last decoded window again under optional packed bitmask `allow_mask`

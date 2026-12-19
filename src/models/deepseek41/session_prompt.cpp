@@ -453,13 +453,14 @@ void Session::tap_features() {
     if (!drafter_) return;
     prefill_->layer_tap = [this](int il, const float* x, int T, void* st) {
         const int card = m_.card_of(il);
-        if (il == feat_first_on_[(size_t) card] && card == drafter_card_) drafter_->after_staging(st);
+        if (il == feat_first_on_[(size_t) card] && card == drafter_card_ && !drafter_->after_staging(st)) return false;
         const int slot = drafter_->feature_slot(il);
-        if (slot < 0) return;
+        if (slot < 0) return true;
         tap_rows_ = std::min(T, kDsparkWindow);
         const size_t n = (size_t) g_.n_embd;
         dspark_hc_mean(x + (size_t) (T - tap_rows_) * kHcMult * n, tap_rows_, (int) n,
                        dfeat_on(card) + (size_t) slot * n, drafter_->feature_floats(), st);
+        return true;
     };
     prefill_->chunk_done = [this](int T, int64_t pos0, std::string& err) {
         staged_ = false;

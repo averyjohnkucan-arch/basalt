@@ -8,10 +8,13 @@
 namespace basalt::program::serve {
 
 // Slot `b` preempted: its cells to RAM and its pool pages back (swap preemption); false when they could not be saved.
-bool SessionRuntime::swap_out(int b) {
+model::Result SessionRuntime::swap_out(int b) {
     BSlot& sl = bs[(size_t) b];
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     basalt::core::RunningState rs;
+    if (sl.direction.pending()) {
+        if (auto r = s.drain_decode_vector(); !r.ok()) return r;
+    }
     basalt::model::Result r = s.running_state(sl.p, true, rs);
     if (r.ok()) r = s.save_cells(sl.swap, sl.p);
     if (r.ok()) {   // the running state too (its head, then its regions): the session's own buffers go back with its cells
@@ -23,14 +26,15 @@ bool SessionRuntime::swap_out(int b) {
         basalt::log::warn("basalt serve", "KV pool: slot %d could not be preempted (%s)", b, r.message.c_str());
         sl.swap.clear();
         sl.swap_state.clear();
-        return false;
+        if (sl.direction.pending()) return r;
+        return {model::Status::Refused, r.message};
     }
     s.kv_trim(0);
     sl.swapped = true;
     ++preempted_total_;
     basalt::log::info("basalt serve", "KV pool: slot %d preempted at %lld positions, its cells in RAM (%s)", b, (long long) sl.p,
                       s.kv_pool_line().c_str());
-    return true;
+    return {};
 }
 
 // A request longer than every running slot's conversation that the pool cannot back takes its room from the newest running
@@ -49,7 +53,9 @@ basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basa
     if (order.empty() || positions <= longest) return r;
     std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return bs[(size_t) x].t0 > bs[(size_t) y].t0; });
     for (const int y : order) {
-        if (!swap_out(y)) continue;
+        const auto saved = swap_out(y);
+        if (saved.status == model::Status::Refused) continue;
+        if (!saved.ok()) return saved;
         r = pool_back(b, positions, b != 0);
         if (r.status != basalt::model::Status::Refused) break;
     }
@@ -57,12 +63,12 @@ basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basa
 }
 
 // A preempted slot back on the card when the pool backs its cells and its next window; false while it cannot.
-bool SessionRuntime::swap_in(int b) {
+model::Result SessionRuntime::swap_in(int b) {
     BSlot& sl = bs[(size_t) b];
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     const int64_t want = std::min<int64_t>(sl.p + s.max_window(), o.max_context);
     // idle conversations leave VRAM for it first (pool_back), as for any running slot
-    if (pool_back(b, want, true).status == basalt::model::Status::Refused) return false;
+    if (auto room = pool_back(b, want, true); !room.ok()) return room;
     basalt::model::Result r = s.restore_cells(sl.swap, sl.p);
     basalt::core::RunningState rs;
     if (r.ok()) r = s.running_state(sl.p, false, rs);
@@ -72,13 +78,17 @@ bool SessionRuntime::swap_in(int b) {
     if (r.ok() && (int64_t) sl.ids.size() >= sl.p) r = s.set_history(sl.ids.data(), sl.p);
     if (!r.ok()) {
         basalt::log::warn("basalt serve", "KV pool: slot %d could not resume (%s)", b, r.message.c_str());
-        return false;
+        if (sl.direction.pending()) return r;
+        return {model::Status::Refused, r.message};
+    }
+    if (sl.direction.pending()) {
+        if (auto a = sl.direction.activate(s); !a.ok()) return a;
     }
     sl.swap.clear();
     sl.swap_state.clear();
     sl.swapped = false;
     basalt::log::info("basalt serve", "KV pool: slot %d resumes at %lld positions (%s)", b, (long long) sl.p, s.kv_pool_line().c_str());
-    return true;
+    return {};
 }
 
 void SessionRuntime::sched_note() {
@@ -125,10 +135,15 @@ bool SessionRuntime::next_batch_window() {
         BSlot& sl = bs[(size_t) b];
         if (!sl.swapped) continue;
         if (sl.stop) {   // a stopped request ends without coming back (end_slot drops its swapped state and cache)
-            end_slot(b, "cancel");
+            if (!end_slot(b, "cancel")) return false;
             continue;
         }
-        if (!swap_in(b)) break;
+        const auto restored = swap_in(b);
+        if (restored.status == model::Status::Refused) break;
+        if (!restored.ok()) {
+            std::printf("ERR %s\n", restored.message.c_str());
+            return false;
+        }
     }
     std::vector<uint8_t> was = std::move(pool_ready_);
     pool_ready_.assign(bs.size(), 1);
@@ -158,7 +173,13 @@ bool SessionRuntime::next_batch_window() {
                 r = pool_back(b, want, true);
                 if (r.status != basalt::model::Status::Refused) continue;
             }
-            if (!y.active || !swap_out(*it)) continue;   // the drain may have ended this slot
+            if (!y.active) continue;   // the drain may have ended this slot
+            const auto saved = swap_out(*it);
+            if (saved.status == model::Status::Refused) continue;
+            if (!saved.ok()) {
+                std::printf("ERR %s\n", saved.message.c_str());
+                return false;
+            }
             r = pool_back(b, want, true);
         }
         const bool waited = (size_t) b < was.size() && !was[(size_t) b];
@@ -172,7 +193,7 @@ bool SessionRuntime::next_batch_window() {
             return false;
         }
         if (sl.stop) {   // a stopped request that cannot run its window ends here
-            end_slot(b, "cancel");
+            if (!end_slot(b, "cancel")) return false;
             continue;
         }
         pool_ready_[(size_t) b] = 0;
@@ -184,7 +205,7 @@ bool SessionRuntime::next_batch_window() {
     if (ready == 0 && newest >= 0) {
         basalt::log::warn("basalt serve", "KV pool: every running slot waits for room; slot %d's request ends at %lld positions",
                           newest, (long long) bs[(size_t) newest].p);
-        end_slot(newest, "room");
+        if (!end_slot(newest, "room")) return false;
         pool_ready_[(size_t) newest] = 1;
         std::fflush(stdout);
         sched_note();

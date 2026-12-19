@@ -6,7 +6,10 @@ namespace basalt::models::deepseek41 {
 Session::~Session() {
     for (int c = 0; c < nc_; ++c) {
         set_card(c);
-        if (drafter_ && c == drafter_card_ && stream_) drafter_->after_staging(stream_);
+        if (drafter_ && c == drafter_card_ && stream_ && !drafter_->after_staging(stream_)) {
+            std::string error;
+            if (!drafter_->drain_for_rewind(error)) basalt::log::error("basalt deepseek41", "%s", error.c_str());
+        }
         if (stream_) cudaStreamSynchronize(stream_);
         if (mix_st_) cudaStreamSynchronize(mix_st_);
         if (eng_st_) cudaStreamSynchronize(eng_st_);

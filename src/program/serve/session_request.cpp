@@ -278,9 +278,20 @@ void SessionRequest::retain_image() {
 Flow SessionRequest::prompt_end() {
     rt_.session().admissions_follow(runtime_.admit_hold);
     rt_.session().end_prompt();
-    steer_decode = decode_vector_mode() && req_cvec == 1 && !cancelled;
-    if (steer_decode) rt_.session().set_control_vector(true);
     rt_.session().admissions_follow(false);
+    if (!decode_vector_mode() || req_cvec != 1 || cancelled) return Flow::proceed;
+    if (rt_.private_direction) {
+        if (defer_read >= 0 || fold_p0 != n - 1 || at != fold_p0)
+            return vector_error({model::Status::Error, "incomplete neutral prompt before decode"});
+        rt_.ckd_finish();
+        auto r = direction.capture(rt_.session(), ids32, runtime_.req_imgs, fold_p0, runtime_.o.prompt_cache > 0);
+        if (!r.ok()) return vector_error(r);
+        if (runtime_.admit_slot >= 0) batch_first = true;   // slot zero also starts in the batch
+        else if (auto a = direction.activate(rt_.session()); !a.ok()) return vector_error(a);
+    } else {
+        steer_decode = true;
+        if (auto r = rt_.session().set_control_vector(true); !r.ok()) return vector_error(r);
+    }
     return Flow::proceed;
 }
 

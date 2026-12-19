@@ -5,12 +5,21 @@
 namespace basalt::program::serve {
 
 int SessionRuntime::init_before_input() {
-    // One-slot launches can use the solo protocol and rewind to the neutral prompt after decode.
-    if (o.batch == 1 && decode_only_vector(model_.desc(), o)) o.batch = 0;
     if (sessions_.size() != (size_t) std::max(o.batch, 1)) {   // the start makes one per slot
         basalt::log::error("basalt serve", "the model has %zu sessions for %d slots", sessions_.size(), std::max(o.batch, 1));
         return 1;
     }
+    // Resolve once before selecting the disk identity, after the model has granted its actual slots.
+    const auto& vector = o.control_vector;
+    const bool dedicated = vector.mode == 1 && vector.files.size() == 1 &&
+                           session().dedicated_decode_vector(model_.desc(), vector.files.front().first);
+    const char* opt = std::getenv("BASALT_EXPERIMENTAL_BATCH_DECODE_CVEC");
+    const bool enabled = opt && std::strcmp(opt, "1") == 0;
+    private_direction = dedicated &&
+                        (o.batch <= 1 || (enabled && (o.batch == 2 || o.batch == 4))) &&
+                        std::all_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s->independent_decode_vector(); });
+    neutral_prefix = private_direction || (dedicated && o.batch <= 1);
+    if (o.batch == 1 && neutral_prefix) o.batch = 0;
     // one policy for the solo windows and one for the batch windows, whose rounds cost differently; --reproducible
     // prices the windows by the prior shape alone, so the picks follow the drafts' outcomes
     const double off_card = session().off_card_expert_share();
@@ -45,7 +54,6 @@ int SessionRuntime::init_before_input() {
             text += " external-engram " + table;
         }
         const auto& cv = o.control_vector;
-        const bool neutral_prefix = decode_only_vector(model_.desc(), o);
         if (neutral_prefix) basalt::log::info("basalt serve", "DSH decode vector: neutral prefill enabled");
         if (!cv.files.empty() && !neutral_prefix) {
             text += " cvec " + std::to_string(cv.first) + " " + std::to_string(cv.last) + " " +
@@ -150,6 +158,7 @@ int SessionRuntime::init_after_input() {
 }
 
 void SessionRuntime::print_info() {
+    std::printf("INFO decode_cvec=%d\n", private_direction ? 1 : 0);
     // continuous: the slots are state slots over a KV pool; every request runs in a slot, a lone one too (its window is
     // the solo window), so no request moves between the solo session and a slot
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();

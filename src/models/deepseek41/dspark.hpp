@@ -102,7 +102,8 @@ public:
     /// would leave them. False (nothing done) when those rows were not staged.
     bool commit(int w, int64_t pos0, int n_rows, std::string& err);
     /// Makes `stream` wait until the staged rows' features were read.
-    void after_staging(void* stream);
+    [[nodiscard]] bool after_staging(void* stream);
+    bool drain_for_rewind(std::string& err);
     /// Starts the block over window `w` for the anchor token `anchor` at position `pos`; its first `n_out` rows become drafts.
     /// When `draw != nullptr && draw->temperature > 0.0f`, draws stochastically and exports proposal (q_ids, q_p).
     bool draft_begin(int w, int32_t anchor, int64_t pos, int n_out, std::string& err,

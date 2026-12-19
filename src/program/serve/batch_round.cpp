@@ -390,7 +390,7 @@ bool Runtime::batch_round() {
         for (int b = 0; b < (int) bs.size(); ++b) {
             if (split_pipe_->slot_inflight(b)) continue;
             if (bs[(size_t) b].active && bs[(size_t) b].stop) {
-                end_slot(b, "cancel");
+                if (!end_slot(b, "cancel")) return false;
                 std::fflush(stdout);
                 continue;
             }
@@ -474,7 +474,7 @@ bool Runtime::batch_round() {
         // a stopped request ends before another window feeds a token: the solo loop ends at the window boundary the same
         // way, so what the slot keeps is the tokens its client saw (the client continues the conversation from there)
         if (bs[(size_t) b].active && bs[(size_t) b].stop) {
-            end_slot(b, "cancel");
+            if (!end_slot(b, "cancel")) return false;
             std::fflush(stdout);
             continue;
         }

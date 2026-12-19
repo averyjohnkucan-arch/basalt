@@ -21,6 +21,10 @@ public:
     int slot() const { return b_; }
 
     basalt::model::Result decode_window(const basalt::model::DecodeRequest& r) override;
+    bool dedicated_decode_vector(const basalt::model::ModelDesc& desc, const std::string& path) const override {
+        return (desc.n_layers == 48 && desc.n_embd == 2560 && path.ends_with("/flash-next-decode-direction.gguf")) ||
+               (desc.n_layers == 40 && desc.n_embd == 2048 && path.ends_with("/qwen4-35b-decode-direction.gguf"));
+    }
     bool writer_edit_default() const override { return basalt::kernels::cvec().mode != 2; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override;
     void end_prompt() override;
@@ -64,7 +68,7 @@ public:
     basalt::model::Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     basalt::model::Result set_logit_bias(const float* bias) override;
     basalt::core::DecodeHostTiming::AdaptStats decode_adapt_stats() const override;
-    void set_control_vector(bool on) override { basalt::kernels::cvec_set_enabled(on); }
+    basalt::model::Result set_control_vector(bool on) override { basalt::kernels::cvec_set_enabled(on); return {}; }
     bool window_parts(basalt::core::WindowParts& p) const override { return e_.window_parts(p); }
     bool slot_logit_bias() const override { return true; }
     bool split_pipeline_overlap_check() const override;
