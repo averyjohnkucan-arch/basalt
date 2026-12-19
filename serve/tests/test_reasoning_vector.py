@@ -21,3 +21,20 @@ class Effort(unittest.TestCase):
         mapped = resolve_vector_effort({"reasoning_effort": "refusal"}, False)
         self.assertEqual(mapped["reasoning_effort"], "high")
         self.assertFalse(mapped["experimental_speed_projection"])
+
+    def test_shared_input_and_explicit_override(self):
+        shared = {"effort": "refusal", "budget": 128}
+        first = {"reasoning": shared}
+        second = {"reasoning": shared, "reasoning_effort": "high"}
+        active = resolve_vector_effort(first, True)
+        neutral = resolve_vector_effort(second, True)
+        self.assertTrue(active["experimental_speed_projection"])
+        self.assertFalse(neutral["experimental_speed_projection"])
+        self.assertEqual(active["reasoning"], {"effort": "high", "budget": 128})
+        self.assertEqual(shared, {"effort": "refusal", "budget": 128})
+        self.assertNotIn("experimental_speed_projection", second)
+
+    def test_passthrough_without_alias(self):
+        for enabled in (False, True):
+            req = {"reasoning_effort": "high", "experimental_speed_projection": enabled}
+            self.assertEqual(resolve_vector_effort(req, True), req)
