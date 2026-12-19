@@ -479,7 +479,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // drafter's windows are the planned ones (planned_spec)
     Options r = o;
     if (r.expert_profile.empty()) r.expert_profile = k.profile;
-    (void) cli::resolve_model_options(r, split);
+    (void) cli::resolve_model_options(r, split, k.mf.raw_gguf());
     const int spec = o.plan_spec;
     r.spec = spec;
     const auto peer_prompt = o.serve && peer && r.prefill_chunk > 0

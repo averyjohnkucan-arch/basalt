@@ -582,6 +582,7 @@ private:
     unsigned long long* gstamp_ = nullptr;   ///< --profile: the round's first and the draft's last GPU time
     std::vector<int32_t> draft_ids_;   ///< Embedded token subset or the original published Qwen4 text list.
     bool external_qwen_vocab_ = false;
+    bool explicit_draft_vocab_ = false;
     int64_t window_ = 0;        // attention over the last window_ cells (0 = every cell)
     int64_t prompt_len_ = 0;
     float* probs_ = nullptr;

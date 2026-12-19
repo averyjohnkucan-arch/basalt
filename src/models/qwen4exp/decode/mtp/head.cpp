@@ -143,7 +143,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                           (double) sb / 1048576.0);
     }
     // a list given on its own (--draft-vocab) is scored as given or refused
-    if (draft_vocab_.held && ((q4 && q4_mode() == 2) || screened)) {
+    if (explicit_draft_vocab_ && ((q4 && q4_mode() == 2) || screened)) {
         err = "mtp: --draft-vocab: this draft head scores the whole vocabulary";
         return false;
     }

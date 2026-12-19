@@ -169,6 +169,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     if (ple_ss_ == nullptr) ple_ss_ = &ss;
     max_t_ = max_t;
     draft_ids_.clear();
+    explicit_draft_vocab_ = bool(files.draft_vocab.held);
     external_qwen_vocab_ = files.draft_vocab.empty() && !files.vocab_text.empty();
     if (!files.draft_vocab.empty()) {
         std::vector<uint8_t> raw;
