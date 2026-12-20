@@ -155,9 +155,10 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         const int64_t nl = half == 0 ? l : l + 1;
         // A direct GGUF reuses one BF16 scratch per role. Until the next layer
         // prepares it, hc_attn_inject there still belongs to the current layer.
+        const bool steer = basalt::kernels::cvec_enabled() && basalt::kernels::cvec().covers(l);
         const bool fuse = nl < LE && (half == 0 || basalt::kernels::gguf_can_read_ahead(nl)) &&
                           !(half == 1 && nl == 1 && ple_on) &&
-                          !(half == 1 && basalt::kernels::cvec().covers(l));
+                          !(half == 1 && steer);
         if (fuse) {
             const core::LayerView vn(*m.wt, nl);
             const char* pn = half == 0 ? "hc_ffn_" : "hc_attn_";
@@ -184,7 +185,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             gr_write(m.Rb, m.bo, m.inj, T, m.cs);
         }
         m.comb = HcCombine{};
-        if (half == 1 && basalt::kernels::cvec().covers(l)) {   // --control-vector-scaled, over the FP32 rows
+        if (half == 1 && steer) {   // --control-vector-scaled, over the FP32 rows
             r_widen(m.Rb, T * D, m.cs);
             basalt::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
             r_narrow(m.Rb, T * D, m.cs);
