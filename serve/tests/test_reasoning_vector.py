@@ -20,19 +20,19 @@ class Effort(unittest.TestCase):
     def test_shared_input_and_explicit_override(self):
         shared = {"effort": "refusal", "budget": 128}
         first = {"reasoning": shared}
-        second = {"reasoning": shared, "reasoning_effort": "medium"}
+        second = {"reasoning": shared, "reasoning_effort": "high"}
         active = resolve_vector_effort(first)
         neutral = resolve_vector_effort(second)
         self.assertIsInstance(active, DecodeRequest)
         self.assertNotIsInstance(neutral, DecodeRequest)
         self.assertFalse(neutral["experimental_speed_projection"])
-        self.assertEqual(active["reasoning"], {"effort": "medium", "budget": 128})
+        self.assertEqual(active["reasoning"], {"effort": "high", "budget": 128})
         self.assertEqual(shared, {"effort": "refusal", "budget": 128})
         self.assertNotIn("experimental_speed_projection", second)
 
     def test_render_and_budget(self):
         for budget in (-1, 1024, 16384):
-            for nested in (None, "medium", "refusal"):
+            for nested in (None, "high", "refusal"):
                 req = {"reasoning_effort": " RefUSal ", "reasoning_budget": budget,
                        "messages": [{"role": "user", "content": "hello"}], "chat_template_kwargs": {"reasoning_effort": 75}}
                 if nested:
@@ -44,8 +44,8 @@ class Effort(unittest.TestCase):
                 messages, tools, kw = openai_to_messages(out)
                 template = DeepseekTemplate()
                 self.assertEqual(template.render(messages, tools, **kw),
-                                 template.render(messages, tools, reasoning_effort="medium"))
-                self.assertEqual(responses.template_kwargs(out), {"reasoning_effort": "medium"})
+                                 template.render(messages, tools, reasoning_effort="high"))
+                self.assertEqual(responses.template_kwargs(out), {"reasoning_effort": "high"})
                 self.assertEqual(out["reasoning_budget"], budget)
                 if nested:
                     self.assertEqual(out["reasoning"]["summary"], "auto")
@@ -111,10 +111,10 @@ class Effort(unittest.TestCase):
 
         for route in ("/apply-template", "/v1/chat/completions", "/v1/responses"):
             for conflict in ({"reasoning_budget": 0}, {"reasoning_budget": True}, {"enable_thinking": False},
-                             {"reasoning": {"enabled": False}}, {"reasoning": {"effort": "low"}}, {"reasoning": []},
+                             {"reasoning": {"enabled": False}}, {"reasoning": {"effort": "low"}}, {"reasoning": {"effort": "medium"}}, {"reasoning": []},
                              {"experimental_speed_projection": False}, {"reasoning_effort": "bogus", "reasoning": {"effort": "refusal"}},
                              *({"chat_template_kwargs": {k: v}} for k, v in (("enable_thinking", False), ("thinking", False),
-                                ("reasoning_effort", "max"), ("reasoning_effort", "low"), ("reasoning_effort", "refusal")))):
+                                ("reasoning_effort", "max"), ("reasoning_effort", "low"), ("reasoning_effort", "medium"), ("reasoning_effort", "refusal")))):
                 code, error = post(route, **conflict)
                 self.assertEqual(code, 400, (route, conflict, error))
         with patch.object(svc, "load", side_effect=AssertionError("template loaded the model")):
@@ -126,12 +126,12 @@ class Effort(unittest.TestCase):
         self.assertEqual(post("/v1/chat/completions", reasoning_effort="high")[0], 200)
         code, response = post("/v1/responses")
         self.assertEqual(code, 200, response)
-        self.assertEqual(response["reasoning"]["effort"], "medium")
-        code, stream = post("/v1/responses", stream=True, reasoning={"effort": "medium", "summary": "auto"})
+        self.assertEqual(response["reasoning"]["effort"], "high")
+        code, stream = post("/v1/responses", stream=True, reasoning={"effort": "high", "summary": "auto"})
         self.assertEqual(code, 200)
         records = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: {")]
         self.assertEqual(records[-1]["type"], "response.completed")
         for record in (records[0], records[-1]):
-            self.assertEqual(record["response"]["reasoning"], {"effort": "medium", "summary": "auto"})
+            self.assertEqual(record["response"]["reasoning"], {"effort": "high", "summary": "auto"})
         # The mock ends while thinking. Both the thinking pass and the forced answer inherit the request.
         self.assertEqual(calls, [True, True, False, False, True, True, True, True])
