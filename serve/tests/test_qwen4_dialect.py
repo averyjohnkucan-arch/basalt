@@ -347,11 +347,11 @@ class NeutralMode(unittest.TestCase):
                  {"role": "system", "content": "later"}, {"role": "user", "content": "three"}]
         request = {"messages": turns, "chat_template_kwargs": {"dsh_neutral": True}}
         dialect = Qwen4()
-        for mode, role in (({}, "user"), ({"dsh_neutral": False}, "system"), ({"dsh_neutral": "false"}, "user")):
+        for mode, role in (({}, "system"), ({"dsh_neutral": False}, "system"), ({"dsh_neutral": "false"}, "system")):
             req = {"messages": turns, "chat_template_kwargs": mode}
-            converted, _, _ = frontend.openai_to_messages(req, allow_late_system=dialect.allow_late_system)
+            converted, _, _ = frontend.openai_to_messages(req, late_system=dialect.late_system)
             self.assertEqual(converted[2]["role"], role)
-        messages, tools, options = frontend.openai_to_messages(request, allow_late_system=dialect.allow_late_system)
+        messages, tools, options = frontend.openai_to_messages(request, late_system=dialect.late_system)
         template = Qwen4().template("")
         prompt, _, _ = template.render_spans(messages, tools, **options)
         self.assertIn("<|im_start|>system\nlater", prompt)

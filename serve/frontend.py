@@ -760,8 +760,9 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
     if kwargs.get("enable_thinking") is False:
         kwargs = {"enable_thinking": False}
     # Only a client explicitly selecting the template mode owns the placement of late system instructions.
-    keep_system = late_system and isinstance(template_kw.get("dsh_neutral"), bool)
-    if keep_system and template_kw["dsh_neutral"]:
+    neutral_flag = template_kw.get("dsh_neutral") if "dsh_neutral" in template_kw else template_kw.get("tail_effort")
+    keep_system = late_system and isinstance(neutral_flag, bool)
+    if keep_system and neutral_flag:
         kwargs["dsh_neutral"] = True
     preserve = template_kw.get("preserve_reasoning")
     if keep_system:
