@@ -212,6 +212,11 @@ context, as with one slot. A slot's prompt reads in 4,096-token chunks of the ca
 them ([continuous batching](../architecture/continuous.md#experts-in-ram)). With experts in RAM a batch's rows reach other experts
 than one slot's window, so a request's tokens are not the same alone and batched.
 
+Slots can reuse a matching prompt checkpoint held by another active or idle slot. The receiving slot copies the
+completed compressed rows on the GPU and restores the checkpoint's attention window, partial compressor groups
+and token history. Each slot continues independently. The prompt tokens, images and control-vector mode must
+match through the checkpoint. A request arriving before the first checkpoint is available may still read its own prompt.
+
 ## Lossy flags
 
 Off by default. `--route-prior` and `--route-tail-skip` change output, and each is named in one start warning. What they do on

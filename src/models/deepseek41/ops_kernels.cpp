@@ -136,6 +136,28 @@ size_t KernelOps::cache_bytes(int64_t positions) const {
     return total;
 }
 
+// A checkpoint carries the window ring and the unfinished compressor group.
+// Only complete rows belong to the prefix. The spare row in cache_rows may
+// already contain tokens from the source slot's next turn.
+bool KernelOps::copy_prefix(const LayerOps& from, int64_t positions, void* src_stream, void* dst_stream) {
+    const auto* src = dynamic_cast<const KernelOps*>(&from);
+    if (!src || src == this || &src->m_ != &m_ || src->card_ != card_ || positions <= 0 ||
+        positions > src->backed_positions_ || positions > backed_positions_) return false;
+    core::OnDevice here(dev_);
+    if (cudaStreamSynchronize((cudaStream_t) src_stream) != cudaSuccess) return false;
+    const auto st = (cudaStream_t) dst_stream;
+    bool ok = true;
+    for (size_t il = 0; ok && il < pk_.size(); ++il) {
+        if (pk_[il].empty()) continue;
+        const uint64_t rows = (uint64_t) positions / (uint64_t) g_.compress_ratio[il];
+        if (!rows) continue;
+        ok = cudaMemcpyAsync(comp_kv_[il], src->comp_kv_[il], rows * lat_b_, cudaMemcpyDeviceToDevice, st) == cudaSuccess &&
+             cudaMemcpyAsync(comp_ik_[il], src->comp_ik_[il], rows * idx_b_, cudaMemcpyDeviceToDevice, st) == cudaSuccess;
+    }
+    // Drain even a partial copy before either session can run again.
+    return cudaStreamSynchronize(st) == cudaSuccess && ok;
+}
+
 // Each kv-source layer as a K/V entry: its latents and index keys by row, a row being `ratio` cells, tagged with
 // the rows' format.
 bool KernelOps::save_cache(void* stream, int64_t positions, std::vector<core::ConversationKv>& kv, std::string& err) {
