@@ -195,6 +195,7 @@
     "control-vector-layer-range": {"type": "array", "items": {"type": ["string", "number"]}, "minItems": 2, "maxItems": 2, "description": "Flash-Next and DeepSeek V4.1. Layers it applies to, inclusive."},
     "cvec-mode": {"enum": ["project", "add"], "description": "Flash-Next and DeepSeek V4.1. `add`: h += s v. `project`: h -= s (h.v) v."},
     "cvec-dir": {"type": ["string", "number"], "description": "Flash-Next and DeepSeek V4.1. Each layer's own direction, or layer L's everywhere."},
+    "cvec-decode-only": {"type": "boolean", "description": "--serve: apply the loaded control vector only during decode so prompt prefill stays neutral"},
     "prefill": {"type": ["string", "number"], "description": "Flash-Next only. Prompt chunk size."},
     "no-pool": {"type": "boolean", "description": "Skip the CPU expert pool: the GPU-only floor."},
     "dump-mixed": {"type": ["string", "number"], "description": "Write residual or head inputs as f32, for bisecting."},

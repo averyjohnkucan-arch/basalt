@@ -11,12 +11,11 @@ int SessionRuntime::init_before_input() {
     }
     // Resolve once before selecting the disk identity, after the model has granted its actual slots.
     const auto& vector = o.control_vector;
-    const bool dedicated = vector.mode == 1 && vector.files.size() == 1 &&
-                           session().dedicated_decode_vector(model_.desc(), vector.files.front().first);
-    const char* opt = std::getenv("BASALT_EXPERIMENTAL_BATCH_DECODE_CVEC");
-    const bool enabled = opt && std::strcmp(opt, "1") == 0;
+    const bool dedicated = vector.files.size() == 1 &&
+                           ((o.cvec_decode_only && (vector.mode == 0 || vector.mode == 1)) ||
+                            (vector.mode == 1 && session().dedicated_decode_vector(model_.desc(), vector.files.front().first)));
     private_direction = dedicated &&
-                        (o.batch <= 1 || (enabled && (o.batch == 2 || o.batch == 4))) &&
+                        (o.batch <= 1 || o.batch == 2 || o.batch == 4) &&
                         std::all_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s->independent_decode_vector(); });
     neutral_prefix = private_direction || (dedicated && o.batch <= 1);
     if (o.batch == 1 && neutral_prefix) o.batch = 0;

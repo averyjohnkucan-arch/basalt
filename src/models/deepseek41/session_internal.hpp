@@ -184,11 +184,15 @@ public:
         return has_control_vector() && path.ends_with("/deepseek-1214-decode-direction.gguf");
     }
     bool independent_decode_vector() const override {
-        return nc_ == 1 && !split_ && has_control_vector() && !batch_captured() && !copies_cells() && prompt_fold_window() == 1;
+        return nc_ == 1 && !split_ && has_control_vector() && !batch_captured() && prompt_fold_window() == 1;
     }
     model::Result drain_decode_vector() override;
     std::string info_words() const override;
     size_t cells_bytes(int64_t positions) const override;
+    bool copies_cells() const override { return m_.sessions() > 1; }
+    bool can_copy_cells_from(const model::ModelSession& from, int64_t positions) const override;
+    model::Result copy_cells_from(model::ModelSession& from, int64_t positions) override;
+    void cells_restored(int64_t positions);
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result set_history(const int32_t* tokens, int64_t n) override;

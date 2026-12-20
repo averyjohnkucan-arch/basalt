@@ -63,6 +63,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
         break;
     }
     case Flag::cvec_mode: o.control_vector.mode = text == "project" ? 0 : 1; break;   // add
+    case Flag::cvec_decode_only: o.cvec_decode_only = true; break;
     case Flag::cvec_dir: {
         const std::string d = args.next(row.name);
         if (d == "per-layer") o.control_vector.single = -1;
