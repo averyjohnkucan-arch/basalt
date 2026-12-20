@@ -759,8 +759,16 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
         kwargs["enable_thinking"] = False
     if kwargs.get("enable_thinking") is False:
         kwargs = {"enable_thinking": False}
-    kwargs.update(preserve_kwargs(template_kw.get("preserve_reasoning")))
-    return place_late_system(messages, late_system), tools, kwargs
+    # Only a client explicitly selecting the template mode owns the placement of late system instructions.
+    neutral_flag = template_kw.get("dsh_neutral") if "dsh_neutral" in template_kw else template_kw.get("tail_effort")
+    keep_system = late_system and isinstance(neutral_flag, bool)
+    if keep_system and neutral_flag:
+        kwargs["dsh_neutral"] = True
+    preserve = template_kw.get("preserve_reasoning")
+    if keep_system:
+        preserve = template_kw.get("preserve_thinking", preserve)
+    kwargs.update(preserve_kwargs(preserve))
+    return (messages if keep_system else place_late_system(messages, late_system)), tools, kwargs
 
 
 BILLING_HEADER = "x-anthropic-billing-header:"

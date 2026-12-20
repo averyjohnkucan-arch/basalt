@@ -229,8 +229,21 @@ bool DsparkDrafter::commit(int w, int64_t pos0, int n_rows, std::string& err) {
     return true;
 }
 
-void DsparkDrafter::after_staging(void* stream) {
-    if (p_->staging_used) cudaStreamWaitEvent((cudaStream_t) stream, p_->ev_staged, 0);
+// One drafter can serve several windows. Wait for its work without consuming another window's result.
+bool DsparkDrafter::drain_for_rewind(std::string& err) {
+    core::OnDevice g(p_->device);
+    for (const auto st : {p_->stage_st, p_->br_st, p_->st}) {
+        if (!st) continue;
+        if (const auto e = cudaStreamSynchronize(st); e != cudaSuccess) {
+            err = std::string("DSpark rewind: ") + cudaGetErrorString(e);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool DsparkDrafter::after_staging(void* stream) {
+    return !p_->staging_used || cudaStreamWaitEvent((cudaStream_t) stream, p_->ev_staged, 0) == cudaSuccess;
 }
 
 bool DsparkDrafter::draft_begin(int w, int32_t anchor, int64_t pos, int n_out, std::string& err,

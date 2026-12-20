@@ -136,9 +136,11 @@ bool home_region_used(const HomeRegion& r, const std::vector<uint64_t>& offsets)
 /// were converted with.
 struct ExpertFiles {
     FileRange experts, index, layout;
+    std::vector<std::vector<FileRange>> planes;
     static ExpertFiles from(const ModelSources& s) {
         ExpertFiles f;
         f.experts = s.experts;
+        f.planes = s.expert_planes;
         f.index = s.dense_index;
         f.layout = s.experts_layout;
         return f;

@@ -26,6 +26,7 @@
 #include <cstdio>
 
 #include "basalt/core/expert_source.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/phase_sampler.hpp"
@@ -597,7 +598,9 @@ private:
     int last_nseg_ = 0, last_seg_slot_[basalt::kernels::kVerifyMaxT] = {}, last_seg_len_[basalt::kernels::kVerifyMaxT] = {};   ///< its segments
     std::chrono::steady_clock::time_point commit_t0_;   ///< commit_slots_begin
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
-    uint64_t bkey(int S) const { return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull); }
+    uint64_t bkey(int S) const {
+        return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (basalt::kernels::cvec_enabled() ? (1ull << 62) : 0ull);
+    }
     /// Instantiates a finished batch capture as the executable of a new key.
     bool instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority = false);
     std::vector<basalt::kernels::SamplerParams> slot_sp_;
@@ -735,6 +738,7 @@ private:
     struct SoloGraphs {
         cudaGraphExec_t exec[9] = {}, exec_nr[9] = {}, commit[2] = {};
         bool stale[9] = {}, stale_nr[9] = {}, stale_commit[2] = {};   // still pointed at an earlier session
+        bool exec_cvec[9] = {}, exec_nr_cvec[9] = {};
         uint64_t bound = 0;   // when its session was last bound (bind_tick_)
     };
     uint64_t bind_tick_ = 0;
@@ -744,6 +748,7 @@ private:
     // graph is pointed at it on its next capture (cudaGraphExecUpdate of the same work, no new memory).
     SessionState* home_ss_ = nullptr;
     bool stale_[9] = {}, stale_nr_[9] = {}, stale_commit_[2] = {};
+    bool exec_cvec_[9] = {}, exec_nr_cvec_[9] = {};
     /// `graph` into `ex`: an update of a graph that points at another session's state, else a new instance.
     bool place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags);
 

@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/options.hpp"
 
 #include <algorithm>
+#include "basalt/log.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -26,6 +27,21 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     basalt::core::Diag& diag = basalt::core::diagnostics();
     const std::string text = value.text != nullptr ? value.text : "";
     switch (row.id) {
+    case Flag::preallocate_kv: o.preallocate_kv = true; break;
+    case Flag::qwen_vision_resident: o.qwen_vision_resident = true; break;
+    case Flag::qwen_gpu_index: o.qwen_gpu_index = true; break;
+    case Flag::qwen_kv_gpu_percent: if (value.number != 50 && value.number != 80 && value.number != 100) {
+            basalt::log::error("basalt", "--qwen-kv-gpu-percent requires 50, 80 or 100");
+            code = 2;
+            return true;
+        }
+        o.qwen_kv_gpu_percent = (int) value.number; break;
+    case Flag::qwen_mtp_pack: o.mtp_pack = text; break;
+    case Flag::qwen_mtp_vocab: o.mtp_vocab_text = text; break;
+    case Flag::draft_safetensors: o.external_draft = text; break;
+    case Flag::draft_tensor_index: o.external_draft_index = text; break;
+    case Flag::mmproj: o.raw_projector = text; break;
+    case Flag::qwen4_writer_edit: o.control_vector.mode = 2; o.control_vector.files = {{text, 1.0f}}; break;
     case Flag::prompt_cache_every: o.prompt_cache_every = value.number; break;
     case Flag::dump_residual: o.dump_residual = text; break;
     case Flag::dump_mixed: o.dump_mixed = text; break;
@@ -82,43 +98,6 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::dmtp_weights: o.dmtp_weights = text; break;
     case Flag::draft_vocab: o.draft_vocab = text; break;
     case Flag::mtp_max_t: o.mtp_max_t = (int) value.number; break;
-    case Flag::control_vector: o.cvec_files.push_back({text, 1.0f}); break;
-    case Flag::control_vector_scaled: {
-        // FILE:SCALE, comma-separated; the LAST colon splits
-        std::stringstream list(args.next(row.name));
-        std::string item;
-        while (std::getline(list, item, ',')) {
-            const size_t colon = item.rfind(':');
-            char* end = nullptr;
-            const float sc = colon == std::string::npos ? 0.0f : std::strtof(item.c_str() + colon + 1, &end);
-            if (colon == std::string::npos || colon == 0 || end == item.c_str() + colon + 1 || *end != '\0') {
-                basalt::log::error("basalt", "--control-vector-scaled: expected FILE:SCALE, got '%s'", item.c_str());
-                { code = 2; return true; }
-            }
-            o.cvec_files.push_back({item.substr(0, colon), sc});
-        }
-        break;
-    }
-    case Flag::control_vector_layer_range: {
-        model::FlagValue first, last;
-        if (!model::read_number(row.name, args.next(row.name), model::FlagKind::Int, first, code)) return true;
-        if (!model::read_number(row.name, args.next(row.name), model::FlagKind::Int, last, code)) return true;
-        o.cvec_first = (int) first.number;
-        o.cvec_last = (int) last.number;
-        break;
-    }
-    case Flag::cvec_mode: o.cvec_mode = text == "project" ? 0 : 1; break;   // add
-    case Flag::cvec_dir: {
-        const std::string d = args.next(row.name);
-        if (d == "per-layer") o.cvec_single = -1;
-        else if (d.rfind("single:", 0) == 0) {
-            model::FlagValue layer;
-            if (!model::read_number(row.name, d.c_str() + 7, model::FlagKind::Int, layer, code)) return true;
-            o.cvec_single = (int) layer.number;
-        }
-        else { basalt::log::error("basalt", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); { code = 2; return true; } }
-        break;
-    }
     case Flag::adapt_swaps: o.adapt_swaps = (int) value.number; o.adapt_swaps_given = true; break;
     case Flag::peer_exclusive: o.peer_exclusive = true; o.peer_exclusive_given = true; break;
     case Flag::no_prompt_split: o.no_prompt_split = true; break;

@@ -32,6 +32,7 @@ public:
     /// pageable host memory.
     bool stage(const Mmproj& mp, bool pinned, std::string& err);
     bool create(std::string& err);
+    bool keep_weights_on_device(std::string& err);
     size_t weights_bytes() const;
     /// Whether the staged weight image is page-locked (false when the driver refused pinning and the image is pageable).
     bool weights_pinned() const;

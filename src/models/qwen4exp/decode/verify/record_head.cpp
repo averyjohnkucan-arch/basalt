@@ -1,3 +1,4 @@
+#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -8,7 +9,7 @@
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
-#include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
@@ -23,6 +24,7 @@ namespace basalt::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::head() {
+    basalt::kernels::gguf_prepare_operands(-1,cs);
     using namespace basalt::kernels;
     // ---- the head, T columns, and the argmax of each
     stamp(g.n_layers, 0);

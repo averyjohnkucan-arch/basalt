@@ -61,6 +61,8 @@ public:
     ~SessionRuntime() override { stop_split_pipeline(); }
 
     // session_engine.cpp
+    bool neutral_prefix{};
+    bool private_direction{};
     int init_before_input() override;
     std::string identity_words() const;
     int init_after_input() override;
@@ -68,8 +70,8 @@ public:
     bool prompt_window_ready();
     bool read_window_ready();
     bool next_batch_window() override;
-    bool swap_out(int b);
-    bool swap_in(int b);
+    model::Result swap_out(int b);
+    model::Result swap_in(int b);
     basalt::model::Result preempt_for(int b, int64_t positions, basalt::model::Result refused);
     void sched_note();
     int sched_running_ = -1, sched_swapped_ = -1;
@@ -329,7 +331,14 @@ private:
     Flow complete_begin() override;
     Flow make_room() override;
     bool release_room() override;
-    void set_cvec() override { rt_.session().set_control_vector(want_cvec); }
+    bool decode_vector_mode() const {
+        return rt_.neutral_prefix;
+    }
+    bool cvec_wanted() const override {
+        if (decode_vector_mode()) return false;
+        return req_cvec < 0 ? rt_.session().writer_edit_default() : req_cvec != 0;
+    }
+    model::Result set_cvec() override { return rt_.session().set_control_vector(want_cvec); }
     bool checkpoint_mount(const ConvCheckpoint& c) override;
     Flow set_sampling() override;
     Flow read_to(int64_t to) override;

@@ -34,6 +34,16 @@ namespace basalt::vision {
 
 namespace {
 __global__ void probe_kernel(int*) {}
+
+// The Qwen vision kernels produce BF16 activations. cuBLAS requires matching 16-bit
+// input types. The original FP16 projector matrices are uploaded verbatim.
+__global__ void fp16_activation(__nv_bfloat16* values, size_t count) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const float value = __bfloat162float(values[i]);
+        reinterpret_cast<__half*>(values)[i] = __float2half_rn(value);
+    }
+}
 }  // namespace
 
 bool probe_device(std::string& err) {
@@ -102,6 +112,7 @@ struct CudaEncoder::Impl {
     // A SigLIP2-derived tower (projector hy_v4_flash): one patch tap, an edge x edge position table resampled per grid, no rotation,
     // an RMS norm then a 2x2 merge product with an erf GELU, and a newline row after each merged row
     bool hy4 = false;
+    bool fp16_matrices = false;
     int edge = 48;
     // The class-token tower (a file with v.class_embd): 20-pixel patches of a picture on whole cells of patch x merge pixels (the
     // encoder pads and normalises it), a class token in front, a pre-norm, 2D rotary positions on interleaved pairs, layer
@@ -129,6 +140,7 @@ struct CudaEncoder::Impl {
     int image_device = -1;
     std::string err;
     // weight image
+    uint8_t* resident_image = nullptr;   // original-format matrices kept across requests
     uint8_t* image = nullptr;
     bool image_pinned = false;
     bool fail_pinned_weights = false;   // test hook: the driver refuses page-locked memory
@@ -168,6 +180,7 @@ struct CudaEncoder::Impl {
             cudaFree(own);
             own = nullptr;
         }
+        if (resident_image) cudaFree(resident_image);
         release_image();
         if (blas) cublasDestroy(blas);
         if (stream) cudaStreamDestroy(stream);
@@ -242,9 +255,15 @@ struct CudaEncoder::Impl {
     }
 
     // Y[M][N] = X[M][K] . W[N][K]^T
-    bool gemm_bf16(const __nv_bfloat16* X, const __nv_bfloat16* W, float* Y, int M, int N, int K) {
+    bool gemm_bf16(__nv_bfloat16* X, const __nv_bfloat16* W, float* Y, int M, int N, int K) {
         const float one = 1.f, zero = 0.f;
-        CB(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_16BF, K, X, CUDA_R_16BF, K, &zero, Y,
+        const cudaDataType_t dtype = fp16_matrices ? CUDA_R_16F : CUDA_R_16BF;
+        if (fp16_matrices) {
+            const size_t n = (size_t) M * K;
+            fp16_activation<<<(n + 255) / 256, 256, 0, stream>>>(X, n);
+            CK(cudaGetLastError());
+        }
+        CB(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, dtype, K, X, dtype, K, &zero, Y,
                         CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
         return true;
     }
@@ -284,7 +303,14 @@ struct CudaEncoder::Impl {
     }
 
     bool stage(const Mmproj& m, bool pinned, std::string& e) {
+        if (resident_image) {
+            const basalt::core::OnDevice od(device);
+            cudaFree(resident_image);
+            resident_image = nullptr;
+        }
         const Hparams& h = m.hp();
+        const TensorRef* merge = m.find("mm.0.weight");
+        fp16_matrices = m.projector() == "qwen3vl_merger" && merge && merge->type == 1;
         cls = m.find("v.class_embd") != nullptr;
         pool = m.find("mm.input_projection.weight") != nullptr;
         K = pool ? h.merge : 2;
@@ -351,23 +377,29 @@ struct CudaEncoder::Impl {
             std::memcpy(image + off, t->data, (size_t) count * esize);
         };
         auto f32 = [&](size_t off, const std::string& n, int64_t c) { put(off, n, 0, c, 4); };
-        auto b16 = [&](size_t off, const std::string& n, int64_t c) { put(off, n, 30, c, 2); };
+        auto b16 = [&](size_t off, const std::string& n, int64_t c) { put(off, n, fp16_matrices ? 1 : 30, c, 2); };
         if (hy4) {
             f32(o_wpatch, "v.patch_embd.weight", (int64_t) E * 768);
             f32(o_newline, "v.image_newline", proj);
         } else {
-            const auto* w0 = m.need("v.patch_embd.weight", 0, (int64_t) E * 768, er);
-            const auto* w1 = m.need("v.patch_embd.weight.1", 0, (int64_t) E * 768, er);
+            const auto* first = m.find("v.patch_embd.weight");
+            const uint32_t type = first && first->type == 1 ? 1 : 0;
+            const auto* w0 = m.need("v.patch_embd.weight", type, (int64_t) E * 768, er);
+            const auto* w1 = m.need("v.patch_embd.weight.1", type, (int64_t) E * 768, er);
             if (w0 && w1) {
+                auto tap = [type](const TensorRef* t, size_t i) {
+                    return type == 1 ? __half2float(static_cast<const __half*>(t->data)[i])
+                                     : static_cast<const float*>(t->data)[i];
+                };
                 float* w = (float*) (image + o_wpatch);
-                for (size_t i = 0; i < (size_t) E * 768; ++i) w[i] = ((const float*) w0->data)[i] + ((const float*) w1->data)[i];
-                // a video group's taps apart: per channel, tap 0's 256 weights then tap 1's
                 float* w2 = (float*) (image + o_wpatch2);
-                for (size_t e = 0; e < (size_t) E; ++e)
-                    for (size_t c = 0; c < 3; ++c) {
-                        std::memcpy(w2 + e * 1536 + c * 512, (const float*) w0->data + e * 768 + c * 256, 256 * sizeof(float));
-                        std::memcpy(w2 + e * 1536 + c * 512 + 256, (const float*) w1->data + e * 768 + c * 256, 256 * sizeof(float));
-                    }
+                for (size_t i = 0; i < (size_t) E * 768; ++i) {
+                    const float a = tap(w0, i), b = tap(w1, i);
+                    w[i] = a + b;
+                    const size_t j = (i / 256) * 512 + i % 256;
+                    w2[j] = a;
+                    w2[j + 256] = b;
+                }
             } else ok = false;
         }
         f32(o_bpatch, "v.patch_embd.bias", E);
@@ -560,17 +592,19 @@ struct CudaEncoder::Impl {
         return true;
     }
 
+#include "encoder_cuda_resident.cuh"
+
     size_t arena_bytes(int max_tokens) const {
-        return max_tokens > 0 && max_tokens <= INT_MAX / (K * K) ? dev_weights() + work((size_t) max_tokens * K * K).total() : 0;
+        return max_tokens > 0 && max_tokens <= INT_MAX / (K * K) ? borrowed_weight_bytes() + work((size_t) max_tokens * K * K).total() : 0;
     }
 
     bool attach(void* base, size_t bytes, int max_tokens, std::string& e) {
-        if (!image) { e = "the encoder weights are not staged"; return false; }
+        if (!image && !resident_image) { e = "the encoder weights are not staged"; return false; }
         if (max_tokens <= 0 || max_tokens > INT_MAX / (K * K)) { e = "invalid max_tokens"; return false; }
         if (!create(e)) return false;
         const int new_nmax = max_tokens * K * K;
         const Work w = work((size_t) new_nmax);
-        if (bytes < dev_weights() + w.total()) { e = "the encoder's device region is too small"; return false; }
+        if (bytes < borrowed_weight_bytes() + w.total()) { e = "the encoder's device region is too small"; return false; }
         const basalt::core::OnDevice od(device);
         struct AttachGuard {
             Impl* self;
@@ -590,7 +624,8 @@ struct CudaEncoder::Impl {
         arena = (uint8_t*) base;
         arena_size = bytes;
         nmax = new_nmax;
-        auto at = [&](size_t off) { return arena + off; };
+        uint8_t* weights = resident_image ? resident_image : arena;
+        auto at = [&](size_t off) { return weights + off; };
         wpatch = (float*) at(o_wpatch); wpatch2 = (float*) at(o_wpatch2); bpatch = (float*) at(o_bpatch); pos = (float*) at(o_pos);
         postw = (float*) at(o_postw); postb = (float*) at(o_postb); newline = (float*) at(o_newline); bm0 = (float*) at(o_bm0); bm2 = (float*) at(o_bm2);
         wm0 = (__nv_bfloat16*) at(o_wm0); wm2 = (__nv_bfloat16*) at(o_wm2);
@@ -610,15 +645,15 @@ struct CudaEncoder::Impl {
             y.ls1 = (float*) at(o.ls1); y.ls2 = (float*) at(o.ls2);
             y.apost = (float*) at(o.apost); y.fpost = (float*) at(o.fpost); y.qn = (float*) at(o.qn); y.kn = (float*) at(o.kn);
         }
-        size_t cur = dev_weights();
-        auto next = [&](size_t n) { uint8_t* p = at(cur); cur += n; return p; };
+        size_t cur = borrowed_weight_bytes();
+        auto next = [&](size_t n) { uint8_t* p = arena + cur; cur += n; return p; };
         d_patches = (float*) next(w.patches); x = (float*) next(w.x); g = (float*) next(w.g);
         act = (__nv_bfloat16*) next(w.act); rope = (float*) next(w.rope);
         qh = (__half*) next(w.q); kh = (__half*) next(w.k); vh = (__half*) next(w.v);
         d_out = (float*) next(w.out);
         uint8_t* ws = next(w.blas);
         CB(cublasSetWorkspace(blas, ws, w.blas));
-        CK(cudaMemcpyAsync(arena, image, pool ? o_layers : wbytes, cudaMemcpyHostToDevice, stream));
+        if (!resident_image) CK(cudaMemcpyAsync(arena, image, pool ? o_layers : wbytes, cudaMemcpyHostToDevice, stream));
         // the padding columns of q, k, v stay zero for good: the kernels write columns 0..71 only
         if (DP != D) {
             CK(cudaMemsetAsync(qh, 0, (size_t) H * nmax * DP * sizeof(__half), stream));
@@ -922,6 +957,7 @@ bool CudaEncoder::encode_padded(const Image& img, std::vector<float>& out, const
 
 bool CudaEncoder::stage(const Mmproj& mp, bool pinned, std::string& err) { return impl_->stage(mp, pinned, err); }
 bool CudaEncoder::create(std::string& err) { return impl_->create(err); }
+bool CudaEncoder::keep_weights_on_device(std::string& err) { return impl_->keep_weights_on_device(err); }
 size_t CudaEncoder::weights_bytes() const { return impl_->wbytes; }
 bool CudaEncoder::weights_pinned() const { return impl_->image_pinned; }
 void CudaEncoder::set_fail_pinned_weights(bool fail) { impl_->fail_pinned_weights = fail; }

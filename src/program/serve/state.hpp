@@ -8,6 +8,7 @@
 #include "first_token_timing.hpp"
 #include "idle_expiry.hpp"
 #include "park_route.hpp"
+#include "neutral_decode.hpp"
 #include "stay_awake_sync.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/conversation_cache.hpp"
@@ -484,6 +485,7 @@ public:
     std::string line{};
     // ---- the slots: the slots of the batch windows
     struct BSlot {
+        NeutralDecode direction;
         bool active = false, stop = false;
         int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
         int64_t p = 0;                 ///< its position
@@ -596,7 +598,7 @@ public:
     void slot_window_emit(int b, SlotWin& w);
     bool slot_window_end(int b, SlotWin& w);
     /// Active slot `b`'s request ends with finish `fin` (BDONE); the slot keeps its conversation for the next turn.
-    void end_slot(int b, const char* fin);
+    bool end_slot(int b, const char* fin);
     /// Idle slot `b` keeps no conversation: its bookkeeping goes and its cells go back to the KV pool.
     void drop_slot(int b);
     /// At a request's end (no request works in a slot): an idle slot that keeps no conversation backs no KV. Every slot that

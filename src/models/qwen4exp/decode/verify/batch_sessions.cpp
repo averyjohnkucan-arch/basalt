@@ -185,6 +185,8 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     std::copy(std::begin(commit_exec_), std::end(commit_exec_), std::begin(cur.commit));
     std::copy(std::begin(stale_), std::end(stale_), std::begin(cur.stale));
     std::copy(std::begin(stale_nr_), std::end(stale_nr_), std::begin(cur.stale_nr));
+    std::copy(std::begin(exec_cvec_), std::end(exec_cvec_), std::begin(cur.exec_cvec));
+    std::copy(std::begin(exec_nr_cvec_), std::end(exec_nr_cvec_), std::begin(cur.exec_nr_cvec));
     std::copy(std::begin(stale_commit_), std::end(stale_commit_), std::begin(cur.stale_commit));
     cur.bound = ++bind_tick_;
     if (std::any_of(std::begin(cur.commit), std::end(cur.commit), [](cudaGraphExec_t e) { return e != nullptr; }) ||
@@ -204,6 +206,8 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     }
     std::copy(std::begin(nx.exec), std::end(nx.exec), std::begin(exec_));
     std::copy(std::begin(nx.exec_nr), std::end(nx.exec_nr), std::begin(exec_nr_));
+    std::copy(std::begin(nx.exec_cvec), std::end(nx.exec_cvec), std::begin(exec_cvec_));
+    std::copy(std::begin(nx.exec_nr_cvec), std::end(nx.exec_nr_cvec), std::begin(exec_nr_cvec_));
     std::copy(std::begin(nx.commit), std::end(nx.commit), std::begin(commit_exec_));
     for (int t = 0; t < 9; ++t) {
         stale_[t] = (other || nx.stale[t]) && exec_[t] != nullptr;

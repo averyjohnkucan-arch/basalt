@@ -6,7 +6,10 @@ namespace basalt::models::deepseek41 {
 Session::~Session() {
     for (int c = 0; c < nc_; ++c) {
         set_card(c);
-        if (drafter_ && c == drafter_card_ && stream_) drafter_->after_staging(stream_);
+        if (drafter_ && c == drafter_card_ && stream_ && !drafter_->after_staging(stream_)) {
+            std::string error;
+            if (!drafter_->drain_for_rewind(error)) basalt::log::error("basalt deepseek41", "%s", error.c_str());
+        }
         if (stream_) cudaStreamSynchronize(stream_);
         if (mix_st_) cudaStreamSynchronize(mix_st_);
         if (eng_st_) cudaStreamSynchronize(eng_st_);
@@ -153,14 +156,25 @@ bool Session::init_card(int card, std::string& err) {
         err = "cannot create a CUDA stream";
         return false;
     }
+    if (!m_.control_vector().empty()) {
+        if (!kernels::cvec_replicate(err)) return false;
+        const int one = 1;
+        if (!buf(direction_enabled_[card], 1) ||
+            cudaMemcpyAsync(direction_enabled_[card], &one, sizeof(int), cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
+            err = "cannot initialize the session control-vector switch";
+            return false;
+        }
+    }
     for (cudaEvent_t& e : mix_ev_)
         if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
             err = "cannot create a CUDA event";
             return false;
         }
     const size_t n = (size_t) g_.n_embd;
-    head_g_.assign((size_t) g_.n_layers * 2 * kMaxWindow * 2, nullptr);   // [lossy][T - 1][layer][with previous tail]
-    tail_g_.assign((size_t) g_.n_layers * kMaxWindow, nullptr);
+    // A captured tail includes the steering launch only when requested. Graph handles are populated lazily.
+    const size_t variants = direction_enabled_[card] ? 2 : 1;
+    head_g_.assign(variants * g_.n_layers * 2 * kMaxWindow * 2, nullptr);   // [steering][lossy][T-1][layer][prev]
+    tail_g_.assign(variants * g_.n_layers * kMaxWindow, nullptr);
     constexpr int W = kMaxWindow;
     // the session's own rows that live with its conversation, in the card's region of it: the logits on the head card,
     // the drafter's feature rows on every card whose target layers tap them

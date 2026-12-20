@@ -182,7 +182,7 @@ bool Dflash2Drafter::shortlist_selector(const uint16_t* pred, const uint16_t* su
 }
 
 bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, const Json& meta, const ModelGeometry& g, int sessions,
-                          int window_rows, std::string& err, bool mapped_shared) {
+                          int window_rows, std::string& err, bool mapped_shared, bool qwen_preallocated) {
     mapped_shared_ = mapped_shared;
     if (!Dflash2Config::from_meta(meta, g, section.bytes, c_, err)) return false;
     vocab_ = vocab;
@@ -193,6 +193,8 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     const int NT = (int) c_.targets.size();
     std::vector<uint8_t> host((size_t) section.bytes);
     if (!read_range_at(section, 0, host.data(), section.bytes, err)) return false;
+    // External drafts start at byte zero. Embedded sections follow the pack header and can hold repacked tensors.
+    if (section.offset == 0 && !dflash2_external_index(host.data(), section.bytes, *tens, err)) return false;
     bool ok = true;
     // a tensor's place in the section; `type` its stored type (BF16 when the record names none)
     auto find_as = [&](const std::string& name, int64_t elems, uint64_t& off, std::string& type) {
@@ -226,6 +228,28 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         sel_rows_ = b ? (int64_t) (b->u64() / 2 / (uint64_t) c_.rank) : 0;
     }
     const uint64_t table_bytes = (uint64_t) sel_rows_ * c_.rank * 2;
+    // The original Qwen4 DFlash2 stores BF16 projection rows. Identify them by their
+    // declared types, independent of the section's padding and tensor order. Already
+    // packed Q8/NVFP4 projections stay on the ordinary byte-for-byte loading path.
+    const bool round_qwen = qwen_preallocated && N == 2048 && g.n_layers == 40 &&
+                            std::all_of(tens->members.begin(), tens->members.end(), [](const auto& entry) {
+                                const Json* type = entry.second.get("type");
+                                return type == nullptr || (type->is_string() && type->s == "BF16");
+                            });
+    uint64_t weight_bytes = 0;
+    auto weight = [&](size_t bytes) {
+        void* p = dev(bytes, ok);
+        if (p != nullptr) weight_bytes += std::max<size_t>(bytes, 16);
+        return p;
+    };
+    auto copy_bf16 = [&](const void* source, size_t bytes) -> const uint8_t* {
+        auto* p = (uint8_t*) weight(bytes);
+        if (!ok || cudaMemcpy(p, source, bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+            err = "dflash2: could not upload BF16 tensor";
+            return nullptr;
+        }
+        return p;
+    };
     uint64_t pred_off = 0, succ_off = 0;
     if (!find(pred_name, sel_rows_ * c_.rank, pred_off) || !find(succ_name, sel_rows_ * c_.rank, succ_off)) return false;
     const auto* pred_data = reinterpret_cast<const uint16_t*>(host.data() + pred_off);
@@ -233,7 +257,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     const uint64_t cut[2] = {std::min(pred_off, succ_off), std::max(pred_off, succ_off)};   // in the section's order
     std::vector<int32_t> listed;
     // the shortlist keeps the device offsets past each cut aligned, and takes codebooks that do not overlap
-    bool shortlist = dflash2_head_mode(vocab_.empty() ? 0 : vocab_.size()) == Dflash2Head::Listed &&
+    bool shortlist = !round_qwen && dflash2_head_mode(vocab_.empty() ? 0 : vocab_.size()) == Dflash2Head::Listed &&
                      table_bytes % 256 == 0 && cut[0] + table_bytes <= cut[1];
     if (shortlist) {
         if (!dflash2_read_list(vocab_, sel_rows_, c_.top_k, listed, err)) return false;
@@ -252,8 +276,8 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
             if (shortlist && off < c + table_bytes && c < off + bytes) return true;
         return false;
     };
-    {   // the section's bytes to the device, less the cut codebooks
-        w_ = (uint8_t*) dev(section.bytes - (shortlist ? 2 * table_bytes : 0), ok);
+    if (!round_qwen) {   // the section's bytes to the device, less the cut codebooks
+        w_ = (uint8_t*) weight(section.bytes - (shortlist ? 2 * table_bytes : 0));
         const uint64_t from[3] = {0, cut[0] + table_bytes, cut[1] + table_bytes};
         const uint64_t to[3] = {cut[0], cut[1], section.bytes};
         for (int k = 0; ok && k < (shortlist ? 3 : 1); ++k) {
@@ -273,7 +297,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         std::vector<float> v((size_t) elems);
         const uint16_t* src = (const uint16_t*) (host.data() + off);
         for (int64_t i = 0; i < elems; ++i) v[(size_t) i] = kernels::f32_from_bf16(src[i]);
-        float* d = (float*) dev((size_t) elems * 4, ok);
+        float* d = (float*) weight((size_t) elems * 4);
         if (!ok || cudaMemcpy(d, v.data(), (size_t) elems * 4, cudaMemcpyHostToDevice) != cudaSuccess) {
             err = "dflash2: out of device memory";
             return nullptr;
@@ -282,7 +306,12 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     };
     // a projection as stored: BF16 rows, NVFP4 planes (its FP32 scale in the record), or Q8_0 blocks laid out as Q8 planes
     // in place
+    std::vector<uint8_t> q8_host;
     void* q8_tmp = nullptr;
+    struct FreeScratch {
+        void*& p;
+        ~FreeScratch() { if (p) cudaFree(p); }
+    } temp_guard{q8_tmp};
     size_t q8_cap = 0;
     auto mat = [&](const std::string& name, int64_t rows, int64_t K) -> Mat {
         Mat m;
@@ -291,6 +320,43 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         if (!err.empty() || !find_as(name, rows * K, off, type)) return m;
         const uint64_t bytes = type == "BF16" ? (uint64_t) (rows * K) * 2
                                : type == "Q8_0" ? (uint64_t) (rows * K) / 32 * 34 : (uint64_t) (rows * K) / 64 * 36;
+        if (round_qwen) {
+            if (type != "BF16") { err = "dflash2: the original Qwen4 drafter requires BF16 rows"; return m; }
+            if (name == "candidate_selector.hidden_projection.weight") {
+                m.w = copy_bf16(host.data() + off, bytes);
+                return m;
+            }
+            // Match the packed drafter: round via Q8_0, keep the narrow convolutions
+            // and fc as Q8 planes, and convert the other projections to NVFP4.
+            const bool small = name == "fc.weight" || name.ends_with("_conv.kernel_projection.weight");
+            m.fmt = small ? wg::Format::Q8 : wg::Format::Nvfp4;
+            if (K % 32 != 0 || (!small && !kernels::nvfp4p::fits(rows, K))) {
+                err = "dflash2: unsupported Qwen4 draft shape";
+                return m;
+            }
+            const size_t n = (size_t) (rows * K) / 32 * 34;
+            if (n > q8_cap) {
+                if (q8_tmp) cudaFree(q8_tmp);
+                q8_tmp = nullptr;
+                if (cudaMalloc(&q8_tmp, n) != cudaSuccess) { err = "dflash2: no projection scratch"; return m; }
+                q8_cap = n;
+            }
+            auto* out = (uint8_t*) weight(small ? n : (size_t) (rows * K) / 64 * 36);
+            auto* scale = small ? nullptr : (float*) weight(16);
+            if (!ok) { err = "dflash2: the projections do not fit on the device"; return m; }
+            q8_host.resize(n);
+            quantize_bf16_q8_0((const uint16_t*) (host.data() + off), rows * K, q8_host.data());
+            if (cudaMemcpy(q8_tmp, q8_host.data(), n, cudaMemcpyHostToDevice) != cudaSuccess) {
+                err = "dflash2: projection upload failed";
+                return m;
+            }
+            if (small) wg::q8_planes(q8_tmp, rows, K, out, nullptr);
+            else kernels::nvfp4p::from_q8(q8_tmp, rows, K, out, scale, nullptr);
+            if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: projection conversion failed"; return m; }
+            m.w = out;
+            m.scale = scale;
+            return m;
+        }
         uint8_t* w = at(name, off, bytes);
         if (w == nullptr) return m;
         m.w = w;
@@ -302,7 +368,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
                 return m;
             }
             const float v = (float) sc->num();
-            float* d = (float*) dev(sizeof(float), ok);
+            float* d = (float*) weight(sizeof(float));
             if (!ok || cudaMemcpy(d, &v, sizeof v, cudaMemcpyHostToDevice) != cudaSuccess) {
                 err = "dflash2: out of device memory";
                 return m;
@@ -328,7 +394,10 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     hidden_norm_ = f32("hidden_norm.weight", N);
     norm_ = f32("norm.weight", N);
     sel_h_ = mat("candidate_selector.hidden_projection.weight", c_.rank, N);
-    if (!shortlist) {
+    if (round_qwen) {
+        pred_ = (const uint16_t*) copy_bf16(pred_data, table_bytes);
+        succ_ = (const uint16_t*) copy_bf16(succ_data, table_bytes);
+    } else if (!shortlist) {
         pred_ = (const uint16_t*) (w_ + pred_off);
         succ_ = (const uint16_t*) (w_ + succ_off);
     } else if (!shortlist_selector(pred_data, succ_data, listed, err)) {
@@ -357,8 +426,17 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         D.base_a = f32(p + "attention_conv.base_kernel", 4 * N);
         D.base_f = f32(p + "mlp_conv.base_kernel", 4 * N);
     }
-    if (q8_tmp) cudaFree(q8_tmp);
+    if (q8_tmp) { cudaFree(q8_tmp); q8_tmp = nullptr; }
     if (!err.empty()) return false;
+    if (round_qwen) {
+        cudaPointerAttributes backing{};
+        if (cudaPointerGetAttributes(&backing, pred_) != cudaSuccess || backing.type != cudaMemoryTypeDevice) {
+            err = "dflash2: the draft weights have no CUDA backing";
+            return false;
+        }
+        basalt::log::info("basalt dflash2", "physical CUDA%d DFlash2 weights: %llu bytes, block %d, source %llu bytes, format nvfp4",
+                          backing.device, (unsigned long long) weight_bytes, (int) c_.block, (unsigned long long) section.bytes);
+    }
     if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: load failed on the device"; return false; }
     host.clear();
     host.shrink_to_fit();
@@ -507,6 +585,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: load failed on the device"; return false; }
     kernels::gqa_warmup();   // opt HD=256 NTL=2 into extended dynamic SMEM before draft graph capture
     df_batch_graph_on_ = basalt::core::exp_flag("df_batch_graph", 1) != 0;
+    loaded_ = true;
     return true;
 }
 }  // namespace basalt::core

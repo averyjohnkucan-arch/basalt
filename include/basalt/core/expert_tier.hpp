@@ -132,6 +132,8 @@ struct ExpertTierSpec {
     /// misses that satisfy admit_uses/admit_margin claim a permanent slot, while cold misses stage into scratch
     /// without evicting hot resident experts. Callers must call release_fetch(main) after consuming fetched experts.
     int fetch_scratch = 0;
+    /// While the RAM tier caches the file, let the GPU fetch all completed pinned hits. The CPU handles file misses.
+    bool fetch_spill_hits = false;
     /// The prompt path's host buffers, which are allocated before the RAM tier is sized beside them. Each is optional.
     struct Host {
         std::function<bool(std::string&)> open;                 ///< before the RAM tier is sized
@@ -511,6 +513,7 @@ private:
     bool bulk_place(int layer, int e);
     bool base_ready();
     bool finish_bulk();
+    void promote_pinned(int layer, const Lookup& lk, int i);
     bool pinned(int layer, int e) const { return ram_idx_[(size_t) layer * n_expert_ + e] >= 0; }
     bool cuda_pinned(int layer) const {
         return layer >= 0 && (size_t) layer < ram_pins_.size() && ram_pins_[(size_t) layer].registered_bytes > 0;

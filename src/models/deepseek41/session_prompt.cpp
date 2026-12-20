@@ -68,6 +68,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
             }
             if (split_) prefill_->open_split_shares(plan_tokens, /*allow_skip=*/r.rows_after >= 0);
             tap_features();
+            for (int c = 0; c < nc_; ++c) prefill_->direction_enabled[c] = direction_on_ ? direction_enabled_[c] : nullptr;
             if (!prefill_->run(r.tokens, batched, r.pos, r.rows_after, hist_, err, r, r.next_tokens, r.next_n))
                 return prompt_failed(err);
             kv_valid_ = (int64_t) hist_.size();
@@ -238,6 +239,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     }
     if (split_) prefill_->open_split_shares(n_rows, /*allow_skip=*/false);
     tap_features();
+    for (int c = 0; c < nc_; ++c) prefill_->direction_enabled[c] = direction_on_ ? direction_enabled_[c] : nullptr;
     if (!prefill_->run_embeddings(rows, n_rows, pos, hist_, err, callbacks)) return prompt_failed(err);
     kv_valid_ = (int64_t) hist_.size();
     close_prompt_path(/*reset_prompt=*/false);
@@ -451,13 +453,14 @@ void Session::tap_features() {
     if (!drafter_) return;
     prefill_->layer_tap = [this](int il, const float* x, int T, void* st) {
         const int card = m_.card_of(il);
-        if (il == feat_first_on_[(size_t) card] && card == drafter_card_) drafter_->after_staging(st);
+        if (il == feat_first_on_[(size_t) card] && card == drafter_card_ && !drafter_->after_staging(st)) return false;
         const int slot = drafter_->feature_slot(il);
-        if (slot < 0) return;
+        if (slot < 0) return true;
         tap_rows_ = std::min(T, kDsparkWindow);
         const size_t n = (size_t) g_.n_embd;
         dspark_hc_mean(x + (size_t) (T - tap_rows_) * kHcMult * n, tap_rows_, (int) n,
                        dfeat_on(card) + (size_t) slot * n, drafter_->feature_floats(), st);
+        return true;
     };
     prefill_->chunk_done = [this](int T, int64_t pos0, std::string& err) {
         staged_ = false;

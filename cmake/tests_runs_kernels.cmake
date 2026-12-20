@@ -817,6 +817,10 @@ add_executable(cvec_parity tests/models/qwen4exp/kernels/cvec_parity.cpp)
 target_include_directories(cvec_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(cvec_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME cvec_parity COMMAND cvec_parity)
+add_executable(qwen4_gguf_operands_test tests/models/qwen4exp/kernels/gguf_operands_test.cpp)
+target_include_directories(qwen4_gguf_operands_test PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(qwen4_gguf_operands_test PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME qwen4_gguf_operands_test COMMAND qwen4_gguf_operands_test)
 
 # The per-hit and grouped expert kernels vs the reference ones, bitwise (GPU, synthetic, no model).
 # `--bench` adds timings on engine-like shapes.

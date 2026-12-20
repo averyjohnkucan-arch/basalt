@@ -2,6 +2,8 @@
 #include "prompt_parts.hpp"
 #include "request.hpp"
 
+#include <utility>
+
 namespace basalt::program::serve {
 
 // the VRAM share of the experts looked up while decoding; experts a bus copy or another GPU served are in neither
@@ -59,7 +61,21 @@ Flow Request::complete() {
     runtime_.ckd_finish();
     // A stopped read still owns the cells before its completed checkpoints. Rewind its running state before its
     // slot keeps them, rather than holding those checkpoints with an invalid live conversation (which no park moves out).
-    if (cancelled && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
+    // Discard all generated KV after a steered response. Only the neutral prompt may be reused.
+    const bool direct = direction.pending() && runtime_.admit_slot < 0;
+    if (direct) {
+        auto& target = runtime_.slot_session(std::max(slot_b, 0));
+        auto r = direction.finish(target, false, runtime_.live, runtime_.live_imgs, runtime_.checks, runtime_.live_ok);
+        if (!r.ok()) return vector_error(r);
+        runtime_.cvec_cached = false;
+    }
+    if (steer_decode) {
+        if (const auto r = set_cvec(); !r.ok()) return vector_error(r);
+        runtime_.live_ok = false;
+        runtime_.live.clear();
+        runtime_.live_imgs.clear();
+    }
+    if (!direct && (cancelled || steer_decode) && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
         if (const ConvCheckpoint* c = stopped_prompt_checkpoint(runtime_.checks)) {
             if (!checkpoint_mount(*c)) {
                 basalt::log::warn("basalt serve", "restoring a stopped prompt checkpoint failed (%s); the slot's prefix is dropped",
@@ -208,8 +224,17 @@ Flow Request::complete() {
                                     },
                                     sl.checks, runtime_.req_imgs.size() > 1 ? runtime_.req_imgs.back().start : -1,
                                     media_end_boundary(runtime_.req_imgs, ids, runtime_.o.image_pad_id, runtime_.o.video_pad_id));
+            if (direction.pending()) {
+                sl.direction = std::exchange(direction, {});
+                const auto r = sl.direction.activate(runtime_.slot_session(runtime_.admit_slot));
+                if (!r.ok()) {
+                    sl.active = sl.cached = false;
+                    return vector_error(r);
+                }
+                if (runtime_.admit_slot == 0) runtime_.clear_solo_book();
+            }
             basalt::log::info("basalt batch", "slot %d takes %lld tokens (copied in %.1f ms)", runtime_.admit_slot,
-                         (long long) runtime_.live.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
+                         (long long) sl.ids.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
         }
         if (!cont) {   // the request ends here, not in the batch: its summary now (slot_b == admit_slot for an admitted request)
             if (const std::string sum = runtime_.gaps.take_request_summary(runtime_.admit_slot); !sum.empty()) basalt::log::raw_text(sum);

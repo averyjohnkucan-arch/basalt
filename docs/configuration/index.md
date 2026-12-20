@@ -272,17 +272,29 @@ Diagnostic flags: [diagnostics](diagnostics.md).
 ## Control vectors
 
 A GGUF control vector added to the residual stream. The server's `sampling.experimental_speed_projection` switches it for
-its requests: `false` runs them as the stock model, bit for bit. One engine has one switch, which every running slot shares.
+its requests: `false` runs them as the stock model, bit for bit. DeepSeek keeps this setting per session.
+Flash-Next shares one setting across the running slots of an engine.
 A split or a peer's prompt stage keeps it on every card: each stage applies the vector to the steered layers it reads.
 
 <!-- flag rows: server engine -->
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `control-vector` | entry or engine | file | off | Flash-Next only. A vector at scale 1. |
-| `control-vector-scaled` | entry or engine | `FILE:SCALE[,...]` | off | Flash-Next only. Vectors with their scales. |
-| `control-vector-layer-range` | entry or engine | `A B` | 1 to last layer | Flash-Next only. Layers it applies to, inclusive. |
-| `cvec-mode` | entry or engine | `add`, `project` | `add` | Flash-Next only. `add`: h += s v. `project`: h -= s (h.v) v. |
-| `cvec-dir` | entry or engine | `per-layer`, `single:L` | `per-layer` | Flash-Next only. Each layer's own direction, or layer L's everywhere. |
+| `preallocate-kv` | entry or engine | switch | off | Qwen4-35B-A3B. Back one full context at startup. |
+| `qwen-vision-resident` | entry or engine | switch | off | Qwen4-35B-A3B. Keep the vision weights in device memory. |
+| `qwen-gpu-index` | entry or engine | switch | off | Qwen4-35B-A3B. Keep the pooled KV index on the GPU with preallocated K8V4, 1048576 cells and 50 or 80 percent GPU KV. |
+| `qwen-kv-gpu-percent` | entry or engine | 50, 80 or 100 | 100 | Qwen4-35B-A3B. Set the GPU share of preallocated KV. |
+| `qwen-mtp-pack` | entry or engine | file | off | Qwen4-35B-A3B. Read MTP sections from a companion model pack. |
+| `qwen-mtp-vocab` | entry or engine | file | off | Qwen4-35B-A3B. Use the text vocabulary for MTP without an embedded subset. |
+| `draft-safetensors` | entry or engine | file | off | Qwen4-35B-A3B. Read the DFlash2 weights from a safetensors file. |
+| `draft-tensor-index` | entry or engine | file | off | Qwen4-35B-A3B. Use this tensor index for the external DFlash2 weights. |
+| `mmproj` | entry or engine | file | off | Qwen4-35B-A3B. Read the projector for a GGUF model. |
+| `qwen4-writer-edit` | entry or engine | file | off | Qwen4-35B-A3B. Load the rank-two writer basis for single-slot serving. A request selects the edit with `cvec=1`. The default is off. |
+| `deepseek-engram-gguf` | entry or engine | file | in the pack | DeepSeek V4.1. Read the Engram table from a matching external GGUF. |
+| `control-vector` | entry or engine | file | off | Flash-Next and DeepSeek V4.1. A vector at scale 1. |
+| `control-vector-scaled` | entry or engine | `FILE:SCALE[,...]` | off | Flash-Next and DeepSeek V4.1. Vectors with their scales. |
+| `control-vector-layer-range` | entry or engine | `A B` | 1 to last layer | Flash-Next and DeepSeek V4.1. Layers it applies to, inclusive. |
+| `cvec-mode` | entry or engine | `add`, `project` | `add` | Flash-Next and DeepSeek V4.1. `add`: h += s v. `project`: h -= s (h.v) v. |
+| `cvec-dir` | entry or engine | `per-layer`, `single:L` | `per-layer` | Flash-Next and DeepSeek V4.1. Each layer's own direction, or layer L's everywhere. |
 
 ## Thinking in Responses output
 

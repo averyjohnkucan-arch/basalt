@@ -461,12 +461,12 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             if (fin != nullptr) std::fflush(f);
         }
     }
-    if (fin != nullptr) end_slot(b, fin);
+    if (fin != nullptr && !end_slot(b, fin)) return false;
     std::fflush(stdout);
     return true;
 }
 
-void Runtime::end_slot(int b, const char* fin) {
+bool Runtime::end_slot(int b, const char* fin) {
     BSlot& sl = bs[(size_t) b];
     for (const std::string& l : gaps.take_lines()) basalt::log::raw_text(l);   // the last gap warning lines first
     if (const std::string sum = gaps.take_request_summary(b); !sum.empty()) basalt::log::raw_text(sum);
@@ -474,6 +474,19 @@ void Runtime::end_slot(int b, const char* fin) {
     const SlotTally* tl = stats.slot(b);
     const LookupCounts lc = tl != nullptr ? tl->look : LookupCounts{};
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
+    bool keep = !sl.swapped && o.prompt_cache > 0;
+    const bool private_reply = sl.direction.pending();
+    if (private_reply) {
+        auto r = sl.direction.finish(slot_session(b), sl.swapped, sl.ids, sl.imgs, sl.checks, keep);
+        if (!r.ok()) {
+            err = r.message;
+            std::printf("ERR %s\n", err.c_str());
+            return false;
+        }
+        sl.cvec = false;
+        sl.p = (int64_t) sl.ids.size();
+        if (b == 0 && slot0_solo()) clear_solo_book();
+    }
     std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld %lld\n", b, (long long) sl.produced, fin, ms,
                 (long long) sl.drafts_accepted, (long long) sl.drafts_offered, (long long) sl.windows,
                 (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded, (long long) lc.files);
@@ -501,14 +514,13 @@ void Runtime::end_slot(int b, const char* fin) {
                           sl.checks.size(), std::strcmp(fin, "cancel") == 0 ? " (cancelled)" : "");
         log_expert_counts(sl.sum_hits + lc.hits, sl.sum_lookups + lc.lookups, sl.sum_offloaded + lc.offloaded);
     }
-    const bool was_swapped = sl.swapped;
     sl.swapped = false;
     sl.swap.clear();
     sl.swap_state.clear();
     sl.active = false;
     sl.gap_armed = false;   // the slot's next request starts its gaps afresh (its first window is never judged)
-    sl.cached = !was_swapped && o.prompt_cache > 0;
-    if (!sl.cached) drop_slot(b);
+    sl.cached = keep;
+    if (!keep && !private_reply) drop_slot(b);
     sl.idle_busy = busy_now();
     sl.idle_wall = Clock::now();
     if (sl.guard != nullptr) log_grammar_counts(*sl.guard, sl.grammar_resamples);
@@ -516,6 +528,7 @@ void Runtime::end_slot(int b, const char* fin) {
     sl.grammar_resamples = 0;
     sl.decode_timing.reset();
     sl.first_token_timing.reset();
+    return true;
 }
 
 void Runtime::drop_slot(int b) {

@@ -1,0 +1,37 @@
+{
+  "format": "dsh-local-model",
+  "version": 1,
+  "engine": "basalt",
+  "name": "DeepSeek V4.1 Flash 1214 - Quant - 32 GiB - p1329.0/d32.3 - p1706.9/d10.3 · 16E+1P",
+  "settings": {
+    "context": 1048576,
+    "kv": "fp8",
+    "vision": true,
+    "diskCacheMiB": 13312,
+    "diskCacheQueueMiB": 16384,
+    "ramCacheMiB": 0,
+    "vramReserveMiB": 0,
+    "answerRoom": 0,
+    "residentBudgetGiB": 32,
+    "ramReserveMiB": 2048,
+    "specWindow": 6,
+    "draftExperts": 32,
+    "maxRunning": 4,
+    "cpuSet": "0,8-23",
+    "hybridCpuPlacement": "fixed",
+    "engineOptions": {
+      "pool-workers": 16,
+      "kv-pool": true
+    },
+    "profileBudgetsVersion": 1
+  },
+  "files": [
+    {
+      "id": "0",
+      "role": "model",
+      "name": "DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt",
+      "size": 259957052610,
+      "md5": "338458d68c9e3711125163f9cadb5e05"
+    }
+  ]
+}

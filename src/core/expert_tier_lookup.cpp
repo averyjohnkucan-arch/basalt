@@ -675,14 +675,15 @@ int ExpertTier::fetch_rows(int layer, Lookup& lk, const int* start) { return fet
 int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* start) {
     fetch_active_.store(false, std::memory_order_relaxed);   // an early return leaves no stale fetch for finish_cpu to observe
     fetch_scratch_used_ = false;
-    // with the RAM tier caching the file the bus stays with the reads and the promotions
-    if (s_.diag_tier_frozen || reads_.is_open()) return 0;
+    const bool spilling = reads_.is_open();
+    if (s_.diag_tier_frozen || (spilling && !s_.fetch_spill_hits)) return 0;
     const bool use_scratch = fetch_scratch_ != nullptr && fetch_scratch_banks_ > 0 && fetch_scratch_bank_bytes_ > 0;
     int np = 0, nf = 0;
     // Without scratch, only an expert that earned a permanent slot goes over the bus; with non-evicting fetch scratch,
     // every pinned RAM miss is eligible (hot ones claim a permanent slot, cold ones stage in scratch without thrashing LRU).
     const auto eligible = [&](int i) {
-        return !lk.dropped[i] && pinned(layer, lk.experts[i]) && cuda_pinned(layer) &&
+        // read_misses assigns a pinned destination before the read completes. Only the CPU waits for that read.
+        return !lk.dropped[i] && !lk.reading[i] && pinned(layer, lk.experts[i]) && cuda_pinned(layer) &&
                (use_scratch || s_.admit_uses == 0 || lk.again[i]);
     };
     for (int i = 0; i < lk.k; ++i)
@@ -698,10 +699,10 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
     // Single-miss PCIe fetches in short windows (m == 1, T <= 3) stream through non-evicting fetch_scratch
     // on cold first misses so they offload the CPU without evicting warm VRAM slots; repeat misses still admit.
     const bool single_miss_scratch = use_scratch && np == 1 && nf == 0 && win_tok < 4;
-    int left = core::policy::adaptive_bus_count(np, nf, bus_share_[regime].load(std::memory_order_relaxed));
+    int left = core::policy::adaptive_bus_count(np, nf, bus_share_[regime].load(std::memory_order_relaxed), spilling);
     // A layer that sends every pinned miss over the bus pairs no CPU batch with it, so finish_cpu learns nothing and the
     // share freezes. Every 32nd such layer keeps its smallest miss on the CPU (near-zero overhead) to re-probe the split.
-    if (nf == 0 && np >= 2 && left >= np && (bus_probe_tick_.fetch_add(1, std::memory_order_relaxed) & 31u) == 0) left = np - 1;
+    if (!spilling && nf == 0 && np >= 2 && left >= np && (bus_probe_tick_.fetch_add(1, std::memory_order_relaxed) & 31u) == 0) left = np - 1;
     // A second card fetches a link-weighted share of the bus's misses over its own link into a scratch slot and computes
     // them there (half on symmetric links; proportionally less/more on asymmetric PCIe topologies). Their main card slots
     // are claimed all the same (when they earn one), filled behind the window's work as a promotion is.
@@ -791,6 +792,9 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
                 }
                 uint8_t* dst = fetch_scratch_ + (size_t) bank * (size_t) fetch_scratch_bank_bytes_ + (size_t) scratch_off;
                 cudaMemcpyAsync(dst, lk.host[i], e_bytes, cudaMemcpyHostToDevice, fetch_stream_);
+                // With only home slots a scratch hit cannot claim a slot above. Count it for the same
+                // delayed home swap as a CPU hit before clearing the host source for this window.
+                if (spilling && homes_.main > 0 && !ext_per_layer_) promote_pinned(layer, lk, i);
                 scratch_off += aligned;
                 lk.dev[i] = dst;
                 lk.host[i] = nullptr;
@@ -809,7 +813,7 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
         (void) cudaStreamQuery(fetch_stream_);   // submit the copies now: the driver can hold queued work until a query
         cudaStreamWaitEvent(copy_stream_, fetch_ev_, 0);   // keep background promotions behind this layer's critical-path fetch
     }
-    if (started > 0 || far_started > 0) {
+    if (!spilling && (started > 0 || far_started > 0)) {
         fetch_main_ = started > 0;
         fetch_peer_ = far_started > 0 ? pc : nullptr;
         fetch_active_.store(true, std::memory_order_release);   // finish_cpu weighs the fetch event(s) against the CPU share
@@ -832,24 +836,28 @@ void ExpertTier::promote(int layer, const Lookup& lk) {
     if (s_.diag_tier_frozen) return;
     for (int i = 0; i < lk.k; ++i) {
         if (lk.dev[i] || lk.fetched[i] || lk.dropped[i] || !pinned(layer, lk.experts[i]) || !cuda_pinned(layer)) continue;   // pinned sources only
-        // with the RAM tier caching the file, the experts the CPU keeps computing; else a repeat miss
-        if (reads_.is_open() && s_.admit_uses == 0 ? !core::policy::count_use(uses_[(size_t) layer * n_expert_ + lk.experts[i]]) : !lk.again[i]) continue;
-        if (s_.admit_margin > 0 && !looks_.empty()) {   // only an expert looked up enough more than its victim
-            uint64_t best = 0;
-            const uint64_t need = blob_bytes_at(layer, lk.experts[i]);
-            const int32_t vs = oldest_slot(layer, /*homes_too=*/true, best, need);
-            if (vs < 0 || best == tick_) {
-                // Keep peer promotions reachable when the main card has no evictable slot; without peers nothing can claim.
-                if (peers_.empty()) continue;
-            } else {
-                const int32_t vo = owner_[(size_t) vs];
-                const int lv = vo >= 0 ? looks_[(size_t) layer * n_expert_ + vo] : 0;
-                if ((int) looks_[(size_t) layer * n_expert_ + lk.experts[i]] < lv + s_.admit_margin) continue;
-            }
-        }
-        if (!move_to_peer(layer, lk.experts[i], lk.host[i]))
-            claim(layer, lk.experts[i], lk.host[i], copy_stream_, /*homes_too=*/true, /*whole=*/false, /*later=*/true);
+        promote_pinned(layer, lk, i);
     }
+}
+
+void ExpertTier::promote_pinned(int layer, const Lookup& lk, int i) {
+    // with the RAM tier caching the file, the experts the CPU keeps computing; else a repeat miss
+    if (reads_.is_open() && s_.admit_uses == 0 ? !core::policy::count_use(uses_[(size_t) layer * n_expert_ + lk.experts[i]]) : !lk.again[i]) return;
+    if (s_.admit_margin > 0 && !looks_.empty()) {   // only an expert looked up enough more than its victim
+        uint64_t best = 0;
+        const uint64_t need = blob_bytes_at(layer, lk.experts[i]);
+        const int32_t vs = oldest_slot(layer, /*homes_too=*/true, best, need);
+        if (vs < 0 || best == tick_) {
+            // Keep peer promotions reachable when the main card has no evictable slot; without peers nothing can claim.
+            if (peers_.empty()) return;
+        } else {
+            const int32_t vo = owner_[(size_t) vs];
+            const int lv = vo >= 0 ? looks_[(size_t) layer * n_expert_ + vo] : 0;
+            if ((int) looks_[(size_t) layer * n_expert_ + lk.experts[i]] < lv + s_.admit_margin) return;
+        }
+    }
+    if (!move_to_peer(layer, lk.experts[i], lk.host[i]))
+        claim(layer, lk.experts[i], lk.host[i], copy_stream_, /*homes_too=*/true, /*whole=*/false, /*later=*/true);
 }
 
 }  // namespace basalt::core

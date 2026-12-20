@@ -1,8 +1,11 @@
 // src/models/deepseek41/model.cpp - loads a DeepSeek-V4.1 pack onto the GPU.
 #include "basalt/models/vram_reserve.hpp"
+#include <cstdlib>
+#include <string_view>
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/models/deepseek41/kernels.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/tier_policy.hpp"
@@ -11,6 +14,7 @@
 #include "basalt/log.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "models/deepseek41/model.hpp"
+#include "models/deepseek41/engram_external.hpp"
 
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
@@ -35,6 +39,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 #include <cstring>
 
 namespace basalt::models::deepseek41 {
@@ -125,7 +130,7 @@ DsModel::~DsModel() {
     if (experts_fd_ >= 0) platform::close_fd(experts_fd_);
 }
 
-bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
+bool DsModel::load(core::LoadPlan& plan, bool ple_ram, const std::string& external_engram, std::string& err) {
     // dense tensors to the device; the token embedding and the Engram table stay in the file
     uint64_t total = 0;
     const int dense_file = plan.file_fd(embd_fd_);
@@ -163,16 +168,29 @@ bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
     basalt::log::info("basalt deepseek41", "%zu dense tensors, %.2f GiB on the GPU", dev_.size(),
                  (double) total / (1024.0 * 1024.0 * 1024.0));
 
+    if (!external_engram.empty() && !pack_.engram.present) {
+        err = "--deepseek-engram-gguf: model has no Engram table";
+        return false;
+    }
     if (pack_.engram.present) {
         engram_ = std::make_unique<ngram::PleReader>();
         const EngramInfo& e = pack_.engram;
+        const std::string& table = external_engram.empty() ? e.path : external_engram;
+        uint64_t offset = e.file_offset;
+        if (!external_engram.empty()) {
+            if (!external_engram_offset(table, e.rows, e.row_bytes, e.row_values, e.type, e.layers,
+                                        e.hash.offsets, e.hash.primes, e.hash.n_cols(), offset, err))
+                return false;
+            basalt::log::info("basalt deepseek41", "external Engram: %s, %llu rows of %u bytes", table.c_str(),
+                              (unsigned long long) e.rows, e.row_bytes);
+        }
         // under --ple-io ram its RAM is taken and held here, before the context and the tier are sized, and its bytes
         // are a part of the start's one pass
         if (ple_ram) {
-            if (!engram_ram_.open(e.path, e.file_offset, e.rows * (uint64_t) e.row_bytes, core::RamTable::kNgramPart, plan, err) ||
+            if (!engram_ram_.open(table, offset, e.rows * (uint64_t) e.row_bytes, core::RamTable::kNgramPart, plan, err) ||
                 !engram_->open_ram(engram_ram_.data(), e.rows, err, e.row_bytes))
                 return false;
-        } else if (!engram_->open(e.path, e.file_offset, e.rows, 256, 1 << 20, err, e.row_bytes)) {
+        } else if (!engram_->open(table, offset, e.rows, 256, 1 << 20, err, e.row_bytes)) {
             return false;
         }
     }
@@ -279,6 +297,13 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
         s.profile_layers = g.n_layers;
         s.profile_layer_lo = lo;
     }
+    // For compact IQ experts the GPU can consume the ready RAM misses while the CPU waits for file reads.
+    const auto compact_iq = [](int type) {
+        return type == GGML_TYPE_IQ1_M || type == GGML_TYPE_IQ2_XXS || type == GGML_TYPE_IQ2_XS;
+    };
+    s.fetch_spill_hits = gpus_.cards.size() <= 1 && std::all_of(s.layers.begin(), s.layers.end(), [&](const auto& layer) {
+        return layer.expert_gu_type.empty() && compact_iq(layer.gu_type) && compact_iq(layer.d_type);
+    });
     s.claims_per_row = kClaimsPerRow;
     s.victim_half_life = kVictimHalfLife;
     s.admit_margin = kAdmitMargin;
@@ -744,6 +769,10 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     embd_fd_ = platform::open_fd_utf8(pack_.gguf_path);
     experts_fd_ = platform::open_fd_utf8(pack_.experts_range.path);
     if (embd_fd_ < 0 || experts_fd_ < 0) return {model::Status::Error, "deepseek41: cannot open " + (embd_fd_ < 0 ? pack_.gguf_path : pack_.experts_range.path)};
+    if (!req.control_vector.files.empty() &&
+        !model::load_control_vectors(req.control_vector, geo().n_layers, geo().n_embd, kHcMult,
+                                     "dsv41", /*strict=*/true, control_vector_, err))
+        return {model::Status::Error, "deepseek41: " + err};
     CacheFormat fmt = CacheFormat::Fp8;
     if (!req.kv.empty() && !ctxp::cache_format(req.kv, fmt)) return {model::Status::Error, "deepseek41: --kv " + req.kv + ": fp8 or fp16"};
     set_cache_format(fmt);
@@ -768,7 +797,7 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     const bool split_ok = split_open(req.gpus, err);
     req_ = nullptr;   // the request is the caller's: only the hooks above read it, through this pointer
     if (!split_ok) return {model::Status::Error, "deepseek41: " + err};
-    if (!load(reads, req.ple_io == "ram", err)) return {model::Status::Error, "deepseek41: " + err};
+    if (!load(reads, req.ple_io == "ram", req.external_engram_gguf, err)) return {model::Status::Error, "deepseek41: " + err};
     if (!resolve_context(req.max_context, err)) return {model::Status::Error, err};
     // the first session (the drafter takes its memory with it), then the KV pool and the expert tier, sized from what it
     // leaves, opened by the first session; what those share queues its reads in the start's plan. The slots beside it are
@@ -830,6 +859,16 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
         core::KvPool& p = kv_pool_[(size_t) c].pool;
         const uint64_t took = (uint64_t) (sessions.size() - 1) * slot_buffer_bytes(c);
         p.set_budget(p.budget() > took ? p.budget() - took : 0);
+    }
+    // Limit the shared backing after charging slot buffers. Leave unused pages available to experts.
+    if (r.ok() && cards() == 1 && sessions.size() == 4) {
+        const char* cap = std::getenv("DSH_DEEPSEEK_KV_2G");
+        if (cap && std::string_view(cap) == "1") {
+            auto& pool = kv_pool_[0].pool;
+            pool.set_budget(std::min<uint64_t>(pool.budget(), uint64_t{2048} << 20));
+            basalt::log::info("basalt deepseek41", "shared KV budget across four slots: %llu MiB",
+                              (unsigned long long) (pool.budget() >> 20));
+        }
     }
     if (r.ok() && sessions.size() > 1) check_floors();
     batch_.set_slots((int) sessions.size());

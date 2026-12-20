@@ -11,6 +11,7 @@
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/model/route_flags.hpp"
+#include "basalt/model/control_vectors.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/program/gpu_select.hpp"
 
@@ -40,6 +41,7 @@ struct CommonOptions {
     float temperature = (float) model::flag_default::temperature;
     /// The files the source tensors are read from: the model file, which serves them as a GGUF.
     std::vector<std::string> native_shards;
+    std::string raw_projector;   ///< Published mmproj GGUF beside a direct-GGUF trunk.
     int pool_workers = model::flag_default::pool_workers;   ///< >0 = the user's worker count; otherwise the start-up pick
     /// The pool's core layout; the start-up pick unless given
     basalt::kernels::cpu::PoolAffinity pool_affinity = basalt::kernels::cpu::PoolAffinity::Auto;
@@ -62,6 +64,8 @@ struct CommonOptions {
     /// --rope-scaling, --rope-scale, --yarn-* ...: taken by the models that extend their context (basalt/model/rope_flags.hpp)
     basalt::model::RopeFlags rope;
     /// --route-tail-skip, --route-prior: taken by the mixture-of-experts models (basalt/model/route_flags.hpp)
+    basalt::model::ControlVectorOptions control_vector;
+    std::string external_engram_gguf;  ///< external Engram table for a split pack
     basalt::model::RouteFlags route;
     /// --kv-resident N: K/V streaming, N cells of each attention layer in VRAM and the rest in page-locked RAM (0: all in
     /// VRAM), for the models that take it
@@ -93,6 +97,10 @@ struct CommonOptions {
     /// --more-samplers on|off: --serve takes a request's tfs, typ, top_a, xtc, dyna and sm keys.  Off (the default)
     /// a request that sets one of them to more than off is refused, naming the flag.
     bool more_samplers = false;
+    bool qwen_vision_resident = false;
+    int qwen_kv_gpu_percent = 100;
+    bool qwen_gpu_index = false;
+    bool preallocate_kv = false;  ///< Back a single full context on CUDA at startup.
     int64_t kv_floor = 0;              ///< --kv-pool: 0 (on) the KV pool grows and shrinks with its conversations; N tokens (or core::kKvFloorFull) of it are held from start and never trimmed
     /// --serve runs up to this many sequences at once, one token each per batch window (0 = off).  A request
     /// sent as `BGEN <slot> <max_new> ...` reads its prompt and its first token through the usual path, then
@@ -229,6 +237,7 @@ struct CommonOptions {
     /// the checkpoint goes in front of that turn instead, so it holds the conversation and not the effort text.
     /// -1 = off (the checkpoint at the last <|im_start|>).
     int64_t tail_role_token = model::flag_default::tail_role_token;
+    bool cvec_decode_only = false;
     /// A flag on in this start that changes the model's output: the flag as typed and the warning line that says how.
     struct LossyFlag {
         std::string flag, effect;

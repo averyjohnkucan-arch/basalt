@@ -195,6 +195,7 @@ class Qwen4ChatEncoder:
         enable_thinking: bool | None = None,
         reasoning_effort: ReasoningEffortType = None,
         preserve_thinking: bool | None = True,
+        dsh_neutral: bool = False,
     ) -> list[EncodeSegment]:
         """Build the segment list for a whole conversation."""
 
@@ -208,13 +209,13 @@ class Qwen4ChatEncoder:
 
         # reasoning effort instructions in system messages
         effort_instructions = self.REASONING_INSTRUCTIONS.get(reasoning_effort)
-        if effort_instructions is not None:
+        if effort_instructions is not None and not dsh_neutral:
             msgs.insert(0, {"role": "system", "content": effort_instructions})
 
         # decide where tools go, synthesising a leading system turn if needed.
         tools_target = None
         if tools_norm:
-            if msgs and msgs[0].get("role") == "system":
+            if not dsh_neutral and msgs and msgs[0].get("role") == "system":
                 tools_target = 0
             else:
                 msgs.insert(0, {"role": "system", "content": self.DEFAULT_TOOL_SYSTEM})

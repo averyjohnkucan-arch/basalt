@@ -30,6 +30,7 @@ from serve.service import Service
 from serve.util.ui_state import UIState, stream_state
 from serve.handler_body import BadBody, body_reading
 from serve.handler_chat import ChatRoutes
+from serve.reasoning_vector import resolve_vector_effort
 from serve.handler_pages import CONTROL_BODY_MAX, page_routes
 from serve.handler_raw import RawRoutes
 from serve.api.openapi import docs_page, spec as openapi_spec
@@ -782,6 +783,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
+                if (path in ("/v1/chat/completions", "/v1/responses", "/apply-template")
+                        and getattr(self.svc.dialect, "vector_effort", False)):
+                    req = resolve_vector_effort(req)
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms

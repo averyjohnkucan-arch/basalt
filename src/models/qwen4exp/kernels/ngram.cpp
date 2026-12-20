@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <limits>
 #include <atomic>
 #include <bit>
 #ifdef BASALT_PLE_CAPTURE_SEAM
@@ -163,13 +164,14 @@ void exl3_ring_dequant_row(const uint8_t* row, int k, const float* bias160, floa
 }
 
 // ---------------------------------------------------------------------------------------------------
-enum class PleFormat { IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, EXL3 };
+enum class PleFormat { IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, F8_E4M3, EXL3 };
 
 struct PleTable::Impl {
     GgufFile* file = nullptr;
     const uint8_t* data = nullptr;
     uint64_t n_rows = 0;
     PleFormat fmt = PleFormat::IQ4_NL;
+    float f8_scale = 1.0f;   // F8_E4M3 PLE rows are stored as codes times this table scale
     mutable std::atomic<uint64_t> bytes_read{0};
     // Direct mode: the mapping above is released after the header parse and every row comes
     // from an SSD read into `raw` (see PleReader).
@@ -227,6 +229,17 @@ struct PleTable::Impl {
         case PleFormat::Q8_0:
             for (int b = 0; b < hd / 32; ++b) basalt::dequantize_q8_0(row + (size_t) b * 34, out160 + b * 32);
             break;
+        case PleFormat::F8_E4M3:
+            for (int j = 0; j < hd; ++j) {
+                const uint8_t b = row[j];
+                const int sign = b >> 7, expo = (b >> 3) & 15, mant = b & 7;
+                float v;
+                if (expo == 15 && mant == 7) v = std::numeric_limits<float>::quiet_NaN();
+                else if (expo == 0) v = (mant / 8.0f) * std::ldexp(1.0f, -6);
+                else v = (1.0f + mant / 8.0f) * std::ldexp(1.0f, expo - 7);
+                out160[j] = (sign ? -v : v) * f8_scale;
+            }
+            break;
         case PleFormat::BF16:
             for (int j = 0; j < hd; ++j) {
                 uint16_t u;
@@ -273,12 +286,24 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     }
     impl_->hd = (int) t->shape[0];
     const int hd = impl_->hd;
-    // IQ4_NL, Q5_0, Q5_1, Q8_0, BF16 or EXL3 rows
+    // IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, F8_E4M3 or EXL3 rows
     if (std::strcmp(t->type_name(), "IQ4_NL") == 0) impl_->fmt = PleFormat::IQ4_NL;
     else if (std::strcmp(t->type_name(), "Q5_0") == 0) impl_->fmt = PleFormat::Q5_0;
     else if (std::strcmp(t->type_name(), "Q5_1") == 0) impl_->fmt = PleFormat::Q5_1;
     else if (std::strcmp(t->type_name(), "Q8_0") == 0) impl_->fmt = PleFormat::Q8_0;
     else if (std::strcmp(t->type_name(), "BF16") == 0) impl_->fmt = PleFormat::BF16;
+    else if (std::strcmp(t->type_name(), "F8_E4M3") == 0) {
+        impl_->fmt = PleFormat::F8_E4M3;
+        const MetaValue* sc = impl_->file->get("basalt.ple.scale");
+        if (sc == nullptr) sc = impl_->file->get("strata.ple.scale");
+        const double scale = sc && sc->is_num() && sc->type != MetaType::BOOL ? sc->num() : 0.;
+        impl_->f8_scale = scale > 0 && scale <= std::numeric_limits<float>::max() ? (float) scale : 0.f;
+        if (!(impl_->f8_scale > 0) || !std::isfinite(impl_->f8_scale)) {
+            err = "F8_E4M3 per-layer token embeddings need basalt.ple.scale (a positive finite number)";
+            close();
+            return false;
+        }
+    }
     else if (t->type > (uint32_t) PLE_EXL3_TYPE_BASE && t->type <= (uint32_t) PLE_EXL3_TYPE_BASE + 8) {
         // each head's bias is its own small tensor beside the table
         const TensorInfo* b = impl_->file->find("per_layer_token_embd.head_bias");
@@ -305,7 +330,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
             impl_->head_bias[i] = f32_from_f16(v);
         }
     } else {
-        err = std::string("per_layer_token_embd.weight is ") + t->type_name() + ", not IQ4_NL, Q5_0, Q5_1, Q8_0, BF16 or EXL3R_<K>";
+        err = std::string("per_layer_token_embd.weight is ") + t->type_name() + ", not IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, F8_E4M3 or EXL3R_<K>";
         close();
         return false;
     }
@@ -313,7 +338,8 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
               : impl_->fmt == PleFormat::Q8_0 ? (uint32_t) (hd / 32) * 34
               : impl_->fmt == PleFormat::Q5_0 ? (uint32_t) (hd / 32) * 22
               : impl_->fmt == PleFormat::Q5_1 ? (uint32_t) (hd / 32) * 24
-              : impl_->fmt == PleFormat::BF16 ? (uint32_t) hd * 2 : (uint32_t) (hd / 32) * 18;
+              : impl_->fmt == PleFormat::BF16 ? (uint32_t) hd * 2
+              : impl_->fmt == PleFormat::F8_E4M3 ? (uint32_t) hd : (uint32_t) (hd / 32) * 18;
     // PleReader's row_bytes is a runtime parameter: every format's rows go through the same generic path
     // (ple_reader_test --selftest covers straddling, caching, in-flight tickets, keep-alive).
     impl_->n_rows = t->shape[1];
@@ -330,7 +356,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     const uint64_t need = impl_->n_rows * (uint64_t) impl_->rb;
     const uint64_t have = impl_->file->file_size() - impl_->file->data_start();
     const bool alone = impl_->file->tensors().size() == 1;
-    if (alone ? need != have : t->offset + need > have) {
+    if (t->offset > have || need > have - t->offset || (alone && need != have - t->offset)) {
         char buf[256];
         std::snprintf(buf, sizeof buf,
                       "PLE table size mismatch: %llu rows x %d B = %llu at offset %llu, but the file holds %llu from "
@@ -464,7 +490,7 @@ const char* PleTable::format() const {
     return impl_->fmt == PleFormat::EXL3 ? ggml_type_name((uint32_t) (PLE_EXL3_TYPE_BASE + impl_->exl3_k))
          : impl_->fmt == PleFormat::Q8_0 ? "Q8_0" : impl_->fmt == PleFormat::Q5_0 ? "Q5_0"
            : impl_->fmt == PleFormat::Q5_1 ? "Q5_1"
-           : impl_->fmt == PleFormat::BF16 ? "BF16" : "IQ4_NL";
+           : impl_->fmt == PleFormat::BF16 ? "BF16" : impl_->fmt == PleFormat::F8_E4M3 ? "F8_E4M3" : "IQ4_NL";
 }
 PleIo PleTable::mode() const { return impl_->mode; }
 

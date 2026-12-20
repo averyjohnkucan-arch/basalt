@@ -315,5 +315,11 @@ ConversationSource conversation_image_source(const SavedConversation& image);
 uint64_t conversation_store_hash(const void* data, size_t n, uint64_t seed);
 /// `seed` hashed on with a file's size and samples of its bytes: what names the model file in a store's identity.
 uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed);
+/// Ordered identities of a raw model's shards (including the PLE shard) and optional vision projector.
+/// An empty return disables on-disk reuse if any input could not be identified.
+std::string conversation_store_sources(const std::vector<std::string>& shards, const std::string& projector);
+/// Cache identity for an external input, including the exact bits of a control vector's scale.
+/// Empty means the file could not be identified, so its conversations must stay off disk.
+std::string conversation_store_input(const std::string& path, float scale = 1.f);
 
 }  // namespace basalt::core

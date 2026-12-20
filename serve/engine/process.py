@@ -634,7 +634,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
 
     def _restart(self, tries):
         # A solo start omits batch_slots and a full grant omits the reason for a reduction.
-        info = {k: v for k, v in self.info.copy().items() if not k.startswith("batch_slots")}
+        info = {k: v for k, v in self.info.copy().items() if not k.startswith("batch_slots") and k != "decode_cvec"}
         with self.slot_cv:
             self.starting = True                 # prepare() answers 503 meanwhile
         self.loading, self.load_status = True, {}

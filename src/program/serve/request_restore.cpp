@@ -424,6 +424,9 @@ Flow Request::restore() {
             from_live = false;
         } else {
             runtime_.checks.clear();   // the main session's checkpoints were of the conversation it held before
+            // slot_start already matched the source's vector. Keep the copied
+            // checkpoints even if this destination last served another mode.
+            runtime_.cvec_cached = want_cvec;
             runtime_.conversations->limit_reuse(0);   // its cells now hold the slot's conversation, not the retained buffers'
             // a read that gave way, the same request again (into its own slot): on with it - its segments and
             // checkpoints as if it had not stopped
@@ -522,7 +525,7 @@ Flow Request::restore() {
         runtime_.checks.clear();
         runtime_.cvec_cached = want_cvec;
     }
-    set_cvec();
+    if (const auto r = set_cvec(); !r.ok()) return vector_error(r);
     // this request rewrites every cell from `resume` on, so a checkpoint past it (or not on this prompt's
     // path) no longer has its cells; the ones kept are prefixes of both the old tokens and the new
     runtime_.checks.erase(std::remove_if(runtime_.checks.begin(), runtime_.checks.end(), [&](const ConvCheckpoint& c) {

@@ -590,6 +590,7 @@ def render_message(
     thinking_mode: str,
     drop_thinking: bool = True,
     reasoning_effort: Union[str, int, None] = None,
+    tail_effort: bool = False,
 ) -> str:
     """
     Render a single message at the given index into its V4.1 encoded string form.
@@ -615,8 +616,8 @@ def render_message(
     if tool_calls:
         tool_calls = tool_calls_from_openai_format(tool_calls)
 
-    # Reasoning effort prefix (thinking mode, index 0 only)
-    reasoning_effort_prompt = render_reasoning_effort(index, thinking_mode, reasoning_effort)
+    # Reasoning effort prefix (thinking mode, index 0 only; moved to tail when tail_effort=True)
+    reasoning_effort_prompt = "" if tail_effort else render_reasoning_effort(index, thinking_mode, reasoning_effort)
     # System token leads the conversation when there is a reasoning effort prompt
     # or the first message is a system message.
     prompt = SYSTEM_SP_TOKEN if index == 0 and (reasoning_effort_prompt or role == "system") else ""
@@ -736,6 +737,10 @@ def render_message(
     elif role == "user" or (role == "system" and index > 0):
         # Normal generation: append Assistant + thinking token
         # (mid-conversation system messages also trigger the assistant header)
+        if tail_effort and index == len(messages) - 1 and thinking_mode == "thinking":
+            tail_prompt = render_reasoning_effort(0, thinking_mode, reasoning_effort)
+            if tail_prompt:
+                prompt += SYSTEM_SP_TOKEN + tail_prompt.rstrip("\n")
         prompt += ASSISTANT_SP_TOKEN
         if not drop_thinking and thinking_mode == "thinking":
             prompt += thinking_start_token
@@ -779,6 +784,7 @@ def _encode_messages_text(
     drop_thinking: bool = True,
     add_default_bos_token: bool = True,
     reasoning_effort: Union[str, int, None] = None,
+    tail_effort: bool = False,
 ) -> str:
     """Encode preprocessed (text-only) messages into the V4.1 prompt format."""
     context = context if context else []
@@ -807,6 +813,7 @@ def _encode_messages_text(
             thinking_mode=thinking_mode,
             drop_thinking=effective_drop_thinking,
             reasoning_effort=reasoning_effort,
+            tail_effort=tail_effort,
         )
 
     return prompt
@@ -820,6 +827,7 @@ def encode_messages(
     add_default_bos_token: bool = True,
     reasoning_effort: Union[str, int, None] = None,
     return_multi_modal_data: bool = False,
+    tail_effort: bool = False,
 ) -> Any:
     """Encode text or multimodal messages into the DeepSeek-V4.1 prompt format.
 
@@ -843,6 +851,7 @@ def encode_messages(
         drop_thinking=drop_thinking,
         add_default_bos_token=add_default_bos_token,
         reasoning_effort=reasoning_effort,
+        tail_effort=tail_effort,
     )
     if return_multi_modal_data:
         return prompt, {"images": images}

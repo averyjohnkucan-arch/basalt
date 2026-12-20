@@ -22,6 +22,53 @@ inline bool dflash2_span(const Json* t, uint64_t bytes, uint64_t section_bytes, 
     return true;
 }
 
+/// The sidecar stores file offsets. Safetensors counts from the end of its header, so the total file size
+/// alone cannot distinguish two revisions with the same matrices in a different order.
+inline bool dflash2_external_index(const uint8_t* data, uint64_t bytes, const Json& index, std::string& err) {
+    uint64_t length = 0;
+    if (bytes >= 8)
+        for (int i = 0; i < 8; ++i) length |= (uint64_t) data[i] << (8 * i);
+    Json header;
+    if (!length || length > bytes - 8 || length > (1u << 20) ||
+        !parse_json(reinterpret_cast<const char*>(data + 8), length, header, err) || !header.is_object()) {
+        err = "dflash2: invalid external safetensors header";
+        return false;
+    }
+    const uint64_t base = 8 + length;
+    const auto integer = [](const Json& n) { return n.type == Json::Type::Int && !n.neg; };
+    for (const auto& [name, tensor] : index.members) {
+        const Json* entry = header.get(name);
+        const Json* dtype = entry ? entry->get("dtype") : nullptr;
+        const Json* shape = entry ? entry->get("shape") : nullptr;
+        const Json* span = entry ? entry->get("data_offsets") : nullptr;
+        const Json* expected = tensor.get("shape");
+        const Json* type = tensor.get("type");
+        auto matches = [&]() {
+            if (!dtype || dtype->s != "BF16" || (type && type->s != dtype->s) ||
+                !shape || !shape->is_array() || !expected || !expected->is_array() ||
+                shape->count != expected->count || shape->count != shape->items.size() ||
+                !span || !span->is_array() || span->count != 2) return false;
+            uint64_t size = 2;
+            for (size_t i = 0; i < shape->items.size(); ++i) {
+                const Json& dim = shape->items[i];
+                const Json& want = expected->items[i];
+                if (!integer(dim) || !integer(want) || dim.u != want.u || !dim.u || dim.u > bytes / size) return false;
+                size *= dim.u;
+            }
+            const Json& lo = span->items[0];
+            const Json& hi = span->items[1];
+            uint64_t offset = 0;
+            return integer(lo) && integer(hi) && hi.u <= bytes - base && lo.u <= hi.u && hi.u - lo.u == size &&
+                   dflash2_span(&tensor, size, bytes, offset) && offset == base + lo.u;
+        };
+        if (!matches()) {
+            err = "dflash2: external tensor index disagrees with the safetensors header for " + name;
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Whether a target layer index from the pack is a non-negative integer whose next layer is in a model of `n_layers`,
 /// checked on the parsed magnitude before it is narrowed.
 inline bool dflash2_target_ok(const Json& x, int64_t n_layers) {

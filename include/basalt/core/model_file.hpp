@@ -35,6 +35,12 @@ struct FileRange {
     uint64_t bytes = 0;
     std::shared_ptr<const std::vector<uint8_t>> held;   ///< the whole range's bytes, when read once up front
 
+    // Small header-derived index data has no backing weight file.
+    std::shared_ptr<const std::string> text;
+    static FileRange metadata(std::string label, std::string value) {
+        FileRange r(std::move(label)); r.bytes=value.size();
+        r.text=std::make_shared<const std::string>(std::move(value)); return r;
+    }
     FileRange() = default;
     explicit FileRange(std::string p, uint64_t off = 0, uint64_t n = 0) : path(std::move(p)), offset(off), bytes(n) {}
 
@@ -97,6 +103,7 @@ public:
     /// `allow_parts` false and a pack of several parts is refused; the ranges of `range()` name each section's own file.
     bool open(const std::string& path, std::string& err, bool allow_parts = false);
     const std::string& path() const { return path_; }
+    bool raw_gguf() const { return raw_gguf_; }
     uint64_t file_bytes() const { return file_bytes_; }   ///< part 1's size
     uint64_t pack_bytes() const { return pack_bytes_; }   ///< every part's size together
     /// Every part's path in order (one for a one-file pack).
@@ -122,12 +129,17 @@ private:
     std::vector<Section> sections_;
     Json meta_;
     bool meta_loaded_ = false;
+    bool raw_gguf_ = false;
 };
 
 /// Where each loader reads from: the sections of the .basalt.
 struct ModelSources {
     FileRange dense, dense_index, experts, experts_layout, hc8;
+    // One gate, up and down range per layer in the original GGUF. Each contains all experts in source order.
+    std::vector<std::vector<FileRange>> expert_planes;
+    std::string ple_shard;
     FileRange mtp_dense, mtp_dense_index, mtp_experts, mtp_draft_vocab;
+    std::shared_ptr<const Json> external_draft_meta;
     FileRange dflash2;   ///< a block drafter's safetensors, stored whole (meta.dflash2 maps it)
     FileRange dmtp;      ///< the DMTP block drafter's safetensors, stored whole (meta.dmtp maps it)
     /// The vision projector GGUF (`vision/mmproj`), opened in place by the image encoders.

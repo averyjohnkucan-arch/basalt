@@ -266,21 +266,56 @@ kv-pool.help = "a model with a KV pool backs every slot's cells from it, each sl
 mtp-max-t.flag = {value = "M", type = "int", min = 0, default = 0, models = ["qwen4exp"]}
 mtp-max-t.help = "cap the MTP's windows at M tokens (0 = --spec; longer ones come from suffixes)"
 mtp-max-t.doc = {type = "integer", default = "0 (= `spec`)", text = "Flash-Next only. Caps the MTP's own windows."}
-control-vector-scaled.flag = {value = "FILE:SCALE[,...]", type = "custom", models = ["qwen4exp"]}
+preallocate-kv.flag = {models = ["qwen4exp"]}
+preallocate-kv.help = "Back one full context at startup"
+preallocate-kv.doc = {type = "switch", default = "off", text = "Qwen4-35B-A3B. Back one full context at startup."}
+qwen-vision-resident.flag = {models = ["qwen4exp"]}
+qwen-vision-resident.help = "Keep the vision weights in device memory"
+qwen-vision-resident.doc = {type = "switch", default = "off", text = "Qwen4-35B-A3B. Keep the vision weights in device memory."}
+qwen-gpu-index.flag = {models = ["qwen4exp"]}
+qwen-gpu-index.help = "Keep the pooled KV index on the GPU for a split 1M K8V4 cache"
+qwen-gpu-index.doc = {type = "switch", default = "off", text = "Qwen4-35B-A3B. Keep the pooled KV index on the GPU with preallocated K8V4, 1048576 cells and 50 or 80 percent GPU KV."}
+qwen-kv-gpu-percent.flag = {value = "N", type = "int", default = 100, models = ["qwen4exp"]}
+qwen-kv-gpu-percent.help = "Set the GPU share of preallocated KV"
+qwen-kv-gpu-percent.doc = {type = "50, 80 or 100", default = "100", text = "Qwen4-35B-A3B. Set the GPU share of preallocated KV."}
+qwen-mtp-pack.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+qwen-mtp-pack.help = "Read MTP sections from a companion model pack"
+qwen-mtp-pack.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Read MTP sections from a companion model pack."}
+qwen-mtp-vocab.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+qwen-mtp-vocab.help = "Use the text vocabulary for MTP without an embedded subset"
+qwen-mtp-vocab.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Use the text vocabulary for MTP without an embedded subset."}
+draft-safetensors.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+draft-safetensors.help = "Read the DFlash2 weights from a safetensors file"
+draft-safetensors.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Read the DFlash2 weights from a safetensors file."}
+draft-tensor-index.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+draft-tensor-index.help = "Use this tensor index for the external DFlash2 weights"
+draft-tensor-index.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Use this tensor index for the external DFlash2 weights."}
+mmproj.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+mmproj.help = "Read the projector for a GGUF model"
+mmproj.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Read the projector for a GGUF model."}
+qwen4-writer-edit.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+qwen4-writer-edit.help = "Load the rank-two writer basis for --serve requests with cvec=1"
+qwen4-writer-edit.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B. Load the rank-two writer basis for single-slot serving. A request selects the edit with `cvec=1`. The default is off."}
+deepseek-engram-gguf.flag = {value = "FILE", type = "string", models = ["deepseek41"]}
+deepseek-engram-gguf.help = "read the Engram table from an external GGUF with matching layers, type and number of rows"
+deepseek-engram-gguf.doc = {type = "file", default = "in the pack", text = "DeepSeek V4.1. Read the Engram table from a matching external GGUF."}
+control-vector-scaled.flag = {value = "FILE:SCALE[,...]", type = "custom", models = ["qwen4exp", "deepseek41"]}
 control-vector-scaled.help = "a control vector GGUF on the residual stream (llama.cpp's\nformat; --control-vector FILE = scale 1).  --serve: requests switch it (cvec=0|1)"
-control-vector-scaled.doc = {type = "`FILE:SCALE[,...]`", default = "off", text = "Flash-Next only. Vectors with their scales."}
-control-vector.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
+control-vector-scaled.doc = {type = "`FILE:SCALE[,...]`", default = "off", text = "Flash-Next and DeepSeek V4.1. Vectors with their scales."}
+control-vector.flag = {value = "FILE", type = "string", models = ["qwen4exp", "deepseek41"]}
 control-vector.help_in = "control-vector-scaled"
-control-vector.doc = {type = "file", default = "off", text = "Flash-Next only. A vector at scale 1."}
-control-vector-layer-range.flag = {value = "A B", form = "two", parts = ["start", "end"], type = "custom", models = ["qwen4exp"]}
+control-vector.doc = {type = "file", default = "off", text = "Flash-Next and DeepSeek V4.1. A vector at scale 1."}
+control-vector-layer-range.flag = {value = "A B", form = "two", parts = ["start", "end"], type = "custom", models = ["qwen4exp", "deepseek41"]}
 control-vector-layer-range.help = "the layers it follows (inclusive; default 1 .. the last)"
-control-vector-layer-range.doc = {type = "`A B`", default = "1 to last layer", text = "Flash-Next only. Layers it applies to, inclusive."}
-cvec-mode.flag = {value = "add|project", type = "choice", choices = ["project", "add"], default = "add", error = "--cvec-mode: add or project, got '{value}'", models = ["qwen4exp"]}
+control-vector-layer-range.doc = {type = "`A B`", default = "1 to last layer", text = "Flash-Next and DeepSeek V4.1. Layers it applies to, inclusive."}
+cvec-mode.flag = {value = "add|project", type = "choice", choices = ["project", "add"], default = "add", error = "--cvec-mode: add or project, got '{value}'", models = ["qwen4exp", "deepseek41"]}
 cvec-mode.help = "h += s v (default) or h -= s (h.v) v with v unit"
-cvec-mode.doc = {type = "`add`, `project`", default = "`add`", text = "Flash-Next only. `add`: h += s v. `project`: h -= s (h.v) v."}
-cvec-dir.flag = {value = "per-layer|single:L", type = "custom", default = "per-layer", models = ["qwen4exp"]}
+cvec-mode.doc = {type = "`add`, `project`", default = "`add`", text = "Flash-Next and DeepSeek V4.1. `add`: h += s v. `project`: h -= s (h.v) v."}
+cvec-dir.flag = {value = "per-layer|single:L", type = "custom", default = "per-layer", models = ["qwen4exp", "deepseek41"]}
 cvec-dir.help = "each layer's own direction (default) or layer L's everywhere (project)"
-cvec-dir.doc = {type = "`per-layer`, `single:L`", default = "`per-layer`", text = "Flash-Next only. Each layer's own direction, or layer L's everywhere."}
+cvec-dir.doc = {type = "`per-layer`, `single:L`", default = "`per-layer`", text = "Flash-Next and DeepSeek V4.1. Each layer's own direction, or layer L's everywhere."}
+cvec-decode-only.flag = {models = ["qwen4exp", "deepseek41"]}
+cvec-decode-only.help = "--serve: apply the loaded control vector only during decode so prompt prefill stays neutral"
 prefill.flag = {value = "CHUNK", type = "custom", default = "auto", models = ["qwen4exp"]}
 prefill.help = "batched prompt processing in chunks of CHUNK tokens (default auto); auto = the fewest\nequal chunks of at most 16384 tokens (32768 for packs whose expert blobs\nexceed 1.5 MiB, such as NVFP4), within\nwhat the expert cache can lend (with --resident-experts the lent slots the\nRAM copy backs, else 8192); auto:N (8192, 16384, 32768 or 65536; another N is\nrounded down to one of them, at least 8192) sets the ceiling"
 prefill.doc = {type = "`auto`, `auto:N` (N = 8192, 16384, 32768 or 65536; another N rounds down to one of them, at least 8192), or tokens", default = "`auto`", text = "Flash-Next only. Prompt chunk size."}

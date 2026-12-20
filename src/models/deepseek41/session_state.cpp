@@ -1,12 +1,13 @@
 // src/models/deepseek41/session_state.cpp - Session state: running state, memory limits, expert counts and map, cell save and restore, KV trim and room.
 #include "models/deepseek41/session_internal.hpp"
 
+
 namespace basalt::models::deepseek41 {
 
 model::Result Session::running_state(int64_t pos, bool save, core::RunningState& s) {
     if (!ops_) return {model::Status::NotImplemented, "no state yet"};
     if (save) {
-        if (!prefillp::may_save(pos, whole_from_)) return {model::Status::Error, kSkippedRows};
+        if (!prefillp::may_save(pos, whole_from_)) return {model::Status::Refused, kSkippedRows};
         sync_rewind(pos);
     }
     op_[(size_t) 0]->turn_regions(s.regions);
@@ -102,8 +103,37 @@ bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vecto
     return core::tier_map(tiers(), total, homes, routed);
 }
 
+model::Result Session::drain_decode_vector() {
+    core::OnDevice here(m_.card_device(0));
+    std::string e;
+    if (drafter_ && !drafter_->drain_for_rewind(e)) return {model::Status::Error, e};
+    // The batch driver already joined the forward stream. Also cover cancellation without a final window.
+    for (const auto st : {stream_, mix_st_, eng_st_, row_st_}) {
+        if (st && cudaStreamSynchronize(st) != cudaSuccess)
+            return {model::Status::Error, "deepseek41: cannot drain the session before rewind"};
+    }
+    drop_row0();
+    if (!direction_on_) holding_ = false;   // a preemption drain alone must preserve a pending draft
+    return {};
+}
+
+model::Result Session::set_control_vector(bool on) {
+    if (!has_control_vector() || on == direction_on_) return {};
+    const int val = on ? 1 : 0;
+    for (int c = 0; c < nc_; ++c) {
+        core::OnDevice here(m_.card_device(c));
+        const auto st = stream_on(c);
+        if (cudaMemcpyAsync(direction_enabled_[c], &val, sizeof(int), cudaMemcpyHostToDevice, st) != cudaSuccess ||
+            cudaStreamSynchronize(st) != cudaSuccess)
+            return {model::Status::Error, "cannot switch the session control vector"};
+    }
+    direction_on_ = on;
+    return {};
+}
+
 std::string Session::info_words() const {
-    const std::string kv = m_.cache_format() == CacheFormat::Fp8 ? "kv=fp8+fp4" : "kv=fp16";
+    std::string kv = m_.cache_format() == CacheFormat::Fp8 ? "kv=fp8+fp4" : "kv=fp16";
+    if (has_control_vector()) kv += " cvec=" + m_.control_vector();
     const std::string words = core::tier_info_words(tiers(), kv);
     // the caches grow with the conversation: a whole context's bytes beyond what the load reported
     const std::string room = m_.context_room() > 0
@@ -144,13 +174,38 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
         const std::vector<core::ConversationKv> head_kv(kv.begin() + (ptrdiff_t) at, kv.end());
         if (!op_[(size_t) head_]->restore_cache(stream_on(head_), head_kv, e)) return {model::Status::Error, e};
     }
+    cells_restored(positions);
+    return {};
+}
+
+bool Session::can_copy_cells_from(const model::ModelSession& from, int64_t positions) const {
+    const auto* src = dynamic_cast<const Session*>(&from);
+    return src && src != this && &src->m_ == &m_ && copies_cells() && ops_ && src->ops_ &&
+           positions > 0 && positions <= src->kv_valid_ && positions <= (int64_t) src->hist_.size();
+}
+
+model::Result Session::copy_cells_from(model::ModelSession& from, int64_t positions) {
+    if (!can_copy_cells_from(from, positions))
+        return {model::Status::Error, "deepseek41: invalid source for slot checkpoint"};
+    const auto& src = static_cast<const Session&>(from);
+    std::string err;
+    if (!ensure_positions(positions, err)) return {model::Status::Error, err};
+    for (int c = 0; c < nc_; ++c)
+        if (!op_[c]->copy_prefix(*src.op_[c], positions, src.stream_on(c), stream_on(c)))
+            return {model::Status::Error, "deepseek41: copying a slot checkpoint failed"};
+    cells_restored(positions);
+    // Engram needs the same token history as a disk restore. The caller
+    // mounts the checkpoint's running state after the cells are in place.
+    return set_history(src.hist_.data(), positions);
+}
+
+void Session::cells_restored(int64_t positions) {
     kv_valid_ = positions;
     feat_n_ = 0;
     staged_ = false;
     last_drawn_.drawn = false;
     has_sampling_ = false;
     if (drafter_) drafter_->reset(dwin_);
-    return {};
 }
 
 model::Result Session::set_history(const int32_t* tokens, int64_t n) {

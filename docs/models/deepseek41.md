@@ -86,10 +86,10 @@ bin/basalt serve DeepSeek-V4.1-Flash-1017-STQ-1.75bpw-Q8Trunk.basalt --gpu 0,1 -
   (hugetlb / transparent huge pages via `MADV_HUGEPAGE`, reading unbuffered where supported) and locks it in RAM once the
   experts load, falling back to a read-only file mapping if anonymous allocation fails.
 - **Slots follow routing:** an expert that keeps missing takes the slot used longest ago, on either card.
-- **Experts in the file:** with experts left in the file, the RAM tier is also a cache of it. A decode step that routes to a file
-  expert reads it whole into the place of the layer's pinned expert used longest ago, around the OS file cache, while the CPU
-  computes the experts already in RAM; the CPU then computes the ones read. A pinned expert the CPU keeps computing takes a VRAM
-  slot. `TIER final: N experts read into the RAM tier` counts the reads at exit.
+- **Experts in the file:** The pinned RAM tier caches file experts. A decode step starts each file read in a RAM slot that
+  holds a least recently used expert outside the lookup. On a single card with compact IQ1_M, IQ2_XXS or IQ2_XS experts,
+  the GPU can fetch completed RAM hits over PCIe during those reads. The CPU waits for the read before computing each
+  file miss. The final TIER report gives the share of GPU bus copies and the count of experts read into RAM.
 - **Context:** `--max-context` from 1,024 up to the pack's 1,048,576, default 8,192. Caches grow with position (a short chat maps
   a few MiB, a 1M context about 0.97 GiB) into the memory the tier leaves free. A value past the maximum, or whose caches need more
   than half the free memory, is refused; a quarter or more gives a warning.
@@ -211,6 +211,11 @@ compressed caches come from the same pool as the conversation grows; the expert 
 context, as with one slot. A slot's prompt reads in 4,096-token chunks of the canonical grid with the other slots' windows between
 them ([continuous batching](../architecture/continuous.md#experts-in-ram)). With experts in RAM a batch's rows reach other experts
 than one slot's window, so a request's tokens are not the same alone and batched.
+
+Slots can reuse a matching prompt checkpoint held by another active or idle slot. The receiving slot copies the
+completed compressed rows on the GPU and restores the checkpoint's attention window, partial compressor groups
+and token history. Each slot continues independently. The prompt tokens, images and control-vector mode must
+match through the checkpoint. A request arriving before the first checkpoint is available may still read its own prompt.
 
 ## Lossy flags
 

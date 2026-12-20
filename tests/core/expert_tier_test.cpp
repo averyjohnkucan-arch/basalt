@@ -5,6 +5,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/vmm.hpp"
+#include "basalt/core/tier_policy.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/platform/file.hpp"
 
@@ -86,6 +87,8 @@ struct Model {
 
 }  // namespace
 
+#include "expert_tier_spill.hpp"
+
 int main() {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1) {
@@ -115,6 +118,8 @@ int main() {
     const int fd = platform::open_fd_utf8(path);
     CHECK(fd >= 0);
     if (fd < 0) return 1;
+
+    if (check_spill(path, fd, data, blob)) return 1;
 
     for (int k : {1, 2, 3}) {
         core::ExpertTierSpec spec;

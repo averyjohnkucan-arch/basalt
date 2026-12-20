@@ -109,7 +109,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     {
         if (!files_in.experts.exists()) { err = "ArenaExpertSource: cannot open " + path; return false; }
         const uint64_t got = files_in.experts.size();
-        if (got != want && got != want + (uint64_t) blob) {   // + one blob: a file padded for whole-slot copies
+        if (files_in.planes.empty() && got != want && got != want + (uint64_t) blob) {   // + one blob: a file padded for whole-slot copies
             char buf[400];
             std::snprintf(buf, sizeof buf,
                           "ArenaExpertSource: %s is %llu B but %lld layers x %lld experts (blobs up to %lld B) "
@@ -186,8 +186,28 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     }
     LoadPlan arena_plan;
     const int arena_file = arena_plan.file_fd(fd);
+    const bool direct = !files_in.planes.empty();
+    if (direct && (files_in.planes.size() != (size_t)n_layers || !shared_arena_file.empty())) {
+        platform::close_fd(fd); delete a; err="GGUF requires per-process expert memory"; return false;
+    }
     for (size_t l = 0; l < (size_t) n_layers; ++l) {
         LoadItem it;
+        if (direct) {
+            uint64_t role_offset = 0;
+            for (const auto& plane : files_in.planes[l]) {
+                const uint64_t plane_bytes = plane.bytes / (uint64_t)n_expert;
+                for (int64_t expert=0; expert<n_expert; ++expert) {
+                    LoadItem item;
+                    item.file = arena_plan.file(plane.path);
+                    item.off = plane.offset + expert*plane_bytes; item.bytes=plane_bytes;
+                    item.host = a->data()+lay.blob_offset(l,expert)+role_offset;
+                    arena_plan.add(item);
+                }
+                role_offset += plane_bytes;
+            }
+            if (role_offset != lay.blob_bytes(l)) { platform::close_fd(fd); delete a; err="GGUF expert span mismatch"; return false; }
+            continue;
+        }
         it.file = arena_file;
         it.off = files_in.experts.offset + loff[l];
         it.bytes = lbytes[l];

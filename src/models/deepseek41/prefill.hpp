@@ -1,6 +1,8 @@
 // src/models/deepseek41/prefill.hpp - batched prompt processing for DeepSeek-V4.1: a chunk of tokens per layer call.
 #pragma once
 
+#include <array>
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -17,8 +19,9 @@ class LayerOps;
 class Prefill {
 public:
     virtual ~Prefill() = default;
+    std::array<const int*, 2> direction_enabled{};  // owning session's device switch, also read by decode graphs
     /// Optional: queued at the start of each layer with its streams [T][4][n_embd], on the chunk's stream.
-    std::function<void(int layer, const float* x, int T, void* stream)> layer_tap;
+    std::function<bool(int layer, const float* x, int T, void* stream)> layer_tap;
     /// Optional: a chunk of T tokens at pos0 has run; false with `err` fails the read.
     std::function<bool(int T, int64_t pos0, std::string& err)> chunk_done;
     /// Runs tokens[0..n) at positions pos0.. through the layers, chunk by chunk, leaving the layer state exactly as

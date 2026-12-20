@@ -19,6 +19,7 @@
 #include "basalt/model/route_flags.hpp"
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/grammar/reply_form.hpp"
+#include "basalt/model/control_vectors.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
 
 #include <cstdint>
@@ -121,6 +122,8 @@ struct LoadRequest {
     std::string kv;                   ///< --kv: the KV storage as the model names it, checked by its flags (empty: default)
     std::string ple_io = "direct";    ///< --ple-io: n-gram table read mode ("direct" or "ram")
     RopeFlags rope;                   ///< the rope scaling flags, for a model that takes them (rope_flags.hpp)
+    basalt::model::ControlVectorOptions control_vector;
+    std::string external_engram_gguf;  ///< external Engram table for a split pack
     RouteFlags route;                 ///< the lossy routing flags, for a model that takes them (route_flags.hpp)
     int64_t kv_resident = 0;          ///< --kv-resident: K/V cells per attention layer kept in VRAM (0: all)
     int64_t kv_floor = 0;             ///< --kv-pool: the KV held from start as a floor, in tokens (core::kKvFloorFull: all of it); 0: none, the pool is elastic
@@ -193,6 +196,7 @@ struct PrefillRequest : PrefillCallbacks {
 class ModelSession {
 public:
     virtual ~ModelSession() = default;
+
     virtual Result decode_window(const DecodeRequest& r) = 0;
     virtual Result prefill_chunk(const PrefillRequest& r) = 0;
     /// The canonical prompt chunk: a batch admission reads its prompt in chunks that end at multiples of it (absolute
@@ -310,8 +314,16 @@ public:
     /// A logit bias (device copy, n_vocab floats) for the next draws; null clears it.
     virtual Result set_logit_bias(const float* bias) { (void) bias; return {Status::NotImplemented, "this model takes no logit bias"}; }
     /// The control vector the engine loaded (`--control-vector-scaled`): the requests from here run with it (`on`) or
-    /// as the stock model. Called between requests, before the prompt is read; a model without one ignores it.
-    virtual void set_control_vector(bool on) { (void) on; }
+    /// as the stock model. The server switches before reading a prompt. Sessions with independent decode
+    /// steering can also switch at the anchor, at resume and before a neutral rewind.
+    virtual bool writer_edit_default() const { return true; }
+    virtual Result set_control_vector(bool on) { (void) on; return {}; }
+    /// Does this additive asset match the model's dedicated decode-only convention?
+    virtual bool dedicated_decode_vector(const ModelDesc&, const std::string&) const { return false; }
+    /// Can this session independently switch its additive direction at the decode anchor and rewind safely?
+    virtual bool independent_decode_vector() const { return false; }
+    /// Join asynchronous readers before a private decode's running state or backing is replaced.
+    virtual Result drain_decode_vector() { return {Status::NotImplemented, "no independent decode vector"}; }
     /// Whether a slot's request may carry a logit bias beside other slots' windows (each slot's own bias applies to its windows).
     virtual bool slot_logit_bias() const { return false; }
     /// Draws the token of row `row` of the last decoded window again under optional packed bitmask `allow_mask`
@@ -596,6 +608,8 @@ public:
     virtual ~ModelAdapter() = default;
     /// Architecture name: the pack `meta.arch` and the GGUF `general.architecture`.
     virtual const char* arch() const = 0;
+    /// Direct GGUF input is optional. Most model adapters need a Basalt pack.
+    virtual bool accepts_raw_gguf() const { return false; }
     /// Refuses a file that is not this model; empty string when it is.
     virtual std::string validate(const GgufFile& meta) const = 0;
     /// Geometry from the file's metadata.

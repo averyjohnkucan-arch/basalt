@@ -2,6 +2,8 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/vmm.hpp"
 #include "common.hpp"
+#include <fstream>
+#include <sstream>
 
 #include <numeric>
 
@@ -37,6 +39,36 @@ bool mapped(size_t bytes, void** h, void** d) {
     if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess) return false;
     std::memset(*h, 0, bytes);
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
+}
+
+bool read_qwen_vocab(const std::string& path, std::vector<int32_t>& ids, std::string& err) {
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input, line) || line.find("n_vocab=248320") == std::string::npos) {
+        err = "mtp: cannot identify the published Qwen4 vocabulary in " + path;
+        return false;
+    }
+    std::vector<bool> seen(248320);
+    while (std::getline(input, line)) {
+        if (line.empty() || line.front() == '#') continue;
+        std::istringstream row(line);
+        int32_t token = 0;
+        while (row >> token) {
+            if (token < 0 || token >= (int32_t) seen.size() || seen[token]) {
+                err = "mtp: duplicate or out-of-range token in " + path;
+                return false;
+            }
+            seen[token] = true;
+            ids.push_back(token);
+        }
+        if (!row.eof()) { err = "mtp: invalid token id in " + path; return false; }
+    }
+    if (!input.eof() || ids.size() != 106056) {
+        err = "mtp: incomplete published Qwen4 draft vocabulary in " + path;
+        return false;
+    }
+    basalt::log::info("basalt mtp", "published text vocabulary: %zu original token ids", ids.size());
+    return true;
 }
 
 }  // namespace
@@ -136,7 +168,18 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     ss_ = &ss;
     if (ple_ss_ == nullptr) ple_ss_ = &ss;
     max_t_ = max_t;
-    draft_vocab_ = files.draft_vocab;
+    draft_ids_.clear();
+    explicit_draft_vocab_ = bool(files.draft_vocab.held);
+    external_qwen_vocab_ = files.draft_vocab.empty() && !files.vocab_text.empty();
+    if (!files.draft_vocab.empty()) {
+        std::vector<uint8_t> raw;
+        if (!read_file(files.draft_vocab, raw) || raw.empty() || raw.size() % sizeof(int32_t) != 0) {
+            err = "mtp: the embedded draft vocabulary is unreadable";
+            return false;
+        }
+        draft_ids_.resize(raw.size() / sizeof(int32_t));
+        std::memcpy(draft_ids_.data(), raw.data(), raw.size());
+    } else if (external_qwen_vocab_ && !read_qwen_vocab(files.vocab_text, draft_ids_, err)) return false;
     if (max_t < 1 || max_t > kMtpChainMax) { err = "mtp: max_t out of range"; return false; }
     // the two reads below are the whole "drafter files" cost; reported apart from the rest of the stage
     const auto t_files = std::chrono::steady_clock::now();

@@ -79,6 +79,14 @@ protected:
     std::vector<int32_t> ids32{};
     Clock::time_point r0{};
     bool want_cvec{};
+    // The current output is steered, while all reusable prompt checkpoints are neutral.
+    bool steer_decode{};   // legacy solo path
+    NeutralDecode direction;
+    Flow vector_error(const model::Result& r) {
+        runtime_.err = r.message;
+        std::printf("ERR %s\n", runtime_.err.c_str());
+        return Flow::error;
+    }
     int slot_b{};
     bool in_slot{};
     bool slot_swapped{};
@@ -218,7 +226,7 @@ protected:
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
     virtual bool cvec_wanted() const { return req_cvec != 0; }
     /// Switch the loaded vector to `want_cvec` before the prompt is read.
-    virtual void set_cvec() {}
+    virtual model::Result set_cvec() { return {}; }
     virtual void select_view() {}
     virtual bool slot_draft_in(int) { return true; }
     virtual void drop_stale_reuse() {}

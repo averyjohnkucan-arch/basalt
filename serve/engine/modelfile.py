@@ -102,6 +102,9 @@ def model_config(spec: ModelSpec, engine_bin: str) -> dict:
     a later flag win), its `vision` adds the sidecar or, "dynamic", the in-engine encoder (ValueError if it cannot be
     set up)."""
     path, vision = spec.path, spec.vision
+    if str(path).endswith(".gguf"):
+        from serve.models.raw_gguf import raw_model_config
+        return raw_model_config(spec, engine_bin)
     mf = ModelFile(path)
     meta = json.loads(mf.read("meta"))
     path = os.path.abspath(path)

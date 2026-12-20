@@ -8,6 +8,7 @@
 #include "basalt/ggml/ggml.h"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
@@ -821,7 +822,7 @@ private:
             const int r0 = yl > 0 && il > yl ? cut : 0;
             const int r1 = yl > 0 && il >= yl ? cut : 0;
             const int Ta = T - r0, Tf = T - r1;
-            if (layer_tap) layer_tap(il, cd.x + (size_t) r0 * 4 * n, Ta, st);
+            if (layer_tap && !layer_tap(il, cd.x + (size_t) r0 * 4 * n, Ta, st)) return fail("DSpark: staging wait failed");
             // attention sublayer
             hc_mixes_prompt(cd.x + (size_t) r0 * 4 * n, wf(il, "hc_attn_fn.weight"), wf(il, "hc_attn_scale.weight"),
                             wf(il, "hc_attn_base.weight"), Ta, hca, cd.hc_ws, cd.coef_a + (size_t) r0 * kHcCoef, st);
@@ -868,7 +869,11 @@ private:
                 dump_rows("ffn_moe_out", il, pos0 + r1, Tf, cd.moe, n, card);
                 dump_rows("ffn_shexp", il, pos0 + r1, Tf, cd.sh, n, card);
                 add(cd.moe, cd.sh, cd.sum, (int) (Tf * n), st);
-                hc_post(cd.sum, cd.x2 + (size_t) r1 * 4 * n, coef_f + (size_t) r1 * kHcCoef, kHcCoef, Tf, (int) n, cd.x + (size_t) r1 * 4 * n, st);
+                float* out = cd.x + (size_t) r1 * kHcMult * n;
+                hc_post(cd.sum, cd.x2 + (size_t) r1 * kHcMult * n, coef_f + (size_t) r1 * kHcCoef, kHcCoef, Tf, (int) n, out, st);
+                if (direction_enabled[card] && kernels::cvec().covers(il)) {
+                    kernels::cvec_apply(out, il, Tf, kHcMult * n, nullptr, 0, nullptr, 0, false, st, direction_enabled[card]);
+                }
                 dump_rows("l_out", il, pos0 + r1, Tf, cd.x + (size_t) r1 * 4 * n, 4 * n, card);
                 pre_prev = coef_f;
             }

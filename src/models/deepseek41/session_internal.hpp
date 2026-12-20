@@ -16,6 +16,7 @@
 #include "models/deepseek41/session.hpp"
 #include "basalt/ggml/ggml.h"
 
+#include "basalt/kernels/cvec.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/q6k_vhead.hpp"
@@ -177,8 +178,21 @@ public:
     std::vector<CardExperts> experts_by_card() const override;
     double off_card_expert_share() const override;
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
+    bool has_control_vector() const { return direction_enabled_[0] != nullptr; }
+    model::Result set_control_vector(bool on) override;
+    bool dedicated_decode_vector(const model::ModelDesc&, const std::string& path) const override {
+        return has_control_vector() && path.ends_with("/deepseek-1214-decode-direction.gguf");
+    }
+    bool independent_decode_vector() const override {
+        return nc_ == 1 && !split_ && has_control_vector() && !batch_captured() && prompt_fold_window() == 1;
+    }
+    model::Result drain_decode_vector() override;
     std::string info_words() const override;
     size_t cells_bytes(int64_t positions) const override;
+    bool copies_cells() const override { return m_.sessions() > 1; }
+    bool can_copy_cells_from(const model::ModelSession& from, int64_t positions) const override;
+    model::Result copy_cells_from(model::ModelSession& from, int64_t positions) override;
+    void cells_restored(int64_t positions);
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result set_history(const int32_t* tokens, int64_t n) override;
@@ -314,10 +328,14 @@ private:
         return true;
     }
 
+    bool steer_layer(int il) const {
+        return direction_on_ && direction_enabled_[card_] && kernels::cvec().covers(il);
+    }
     int graph_row(int T) const { return T - 1; }
     bool run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T = 1);
     bool run_tail(int il, int64_t pos, int T = 1) {
-        return run_graph(tail_g_[(size_t) graph_row(T) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });
+        const size_t bank = steer_layer(il) ? kMaxWindow : 0;
+        return run_graph(tail_g_[(bank + graph_row(T)) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });
     }
     bool step_prompt_tokens(const int32_t* tokens, int n, int64_t pos, const std::function<void(int)>& progress,
                             const std::function<bool()>& stop, std::string& err);
@@ -326,6 +344,7 @@ private:
     // session_batch.cpp
     bool run_batch_head(const model::BatchView& v, int R, void* st);
     bool batch_prologue(const int32_t* tokens, int T, int64_t pos, bool card0_only);
+    void batch_ffn_post(const model::BatchView& v, int layer, void* st);
     bool batch_layers_range(const model::BatchView& v, int il_lo, int il_hi, bool allow_cross_stage);
     bool batch_layers(const model::BatchView& v);
     bool batch_layers_stage0(const model::BatchView& v);
@@ -422,6 +441,8 @@ private:
     std::unique_ptr<VisionEncoder> vis_;
     int vis_merge_ = 3, vis_min_pixels_ = 0;
     bool vis_borrowed_ = false;
+    std::array<int*, 2> direction_enabled_{};
+    bool direction_on_ = true;
     std::vector<void*> allocs_;
     std::vector<int32_t> hist_;
     std::string dump_dir_, err_;

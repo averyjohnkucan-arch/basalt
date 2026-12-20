@@ -46,6 +46,9 @@ bool Verifier::capture(int T, std::string& err) {
     pick_ple_dev();
     cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
     bool& stale_t = ar_off_ ? stale_nr_[T] : stale_[T];
+    bool& cvec_t = ar_off_ ? exec_nr_cvec_[T] : exec_cvec_[T];
+    const bool cvec_now = basalt::kernels::cvec_enabled();
+    if (exec_t != nullptr && cvec_t != cvec_now) stale_t = true;
     if (exec_t != nullptr && !stale_t) return true;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
@@ -90,6 +93,7 @@ bool Verifier::capture(int T, std::string& err) {
         err = std::string("verify: instantiate: ") + cudaGetErrorString(ie);
         return false;
     }
+    cvec_t = cvec_now;
     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
     const cudaError_t us = cudaStreamSynchronize(cs_);
     if (updated) return true;   // (a graph pointed at another session: no new capture to report)
