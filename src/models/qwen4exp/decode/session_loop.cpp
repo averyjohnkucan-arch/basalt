@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/session_loop.cpp - the session's token loop and the single-token graph.
 #include "basalt/models/qwen4exp/decode/session.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "session_internal.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/core/progress.hpp"
@@ -305,7 +306,10 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
                            const float* y_miss_host, size_t parts_bytes, TokenGraph& tg, std::string& err,
                            const TokenHits* hits) {
     if (hits != nullptr && !hits->on()) { err = "session_capture_token: incomplete hit configuration"; return false; }
-    if (tg.captured) return true;
+    const bool cvec_now = basalt::kernels::cvec_enabled();
+    if (tg.captured && tg.captured_cvec == cvec_now) return true;
+    if (tg.captured) token_graph_free(tg);
+    tg.captured_cvec = cvec_now;
     if (s.db == nullptr || s.db->d_flag == nullptr || s.db->d_seq == nullptr) {
         err = "session_capture_token: the doorbell has no flag";
         return false;

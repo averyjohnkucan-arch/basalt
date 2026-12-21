@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/session_graphs.cpp - the session's captured graphs and their replay.
 #include "basalt/models/qwen4exp/decode/session.hpp"
+#include "basalt/kernels/cvec.hpp"
 #include "session_internal.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/core/progress.hpp"
@@ -29,7 +30,10 @@ namespace basalt::core {
 
 bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionState& s, const float* parts,
                      SessionGraphs& gr, std::string& err, bool split, int64_t layer_lo, int64_t layer_hi) {
-    if (gr.captured) return true;
+    const bool cvec_now = basalt::kernels::cvec_enabled();
+    if (gr.captured && gr.captured_cvec == cvec_now) return true;
+    if (gr.captured) session_graphs_free(gr);
+    gr.captured_cvec = cvec_now;
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     gr.execs = new cudaGraphExec_t[(size_t) g.n_layers]();

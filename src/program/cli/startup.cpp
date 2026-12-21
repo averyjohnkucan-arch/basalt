@@ -161,6 +161,10 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         if (const auto code = parse_options(argc, argv, *out, adapter)) return *code;
     }
     CommonOptions& o = *out;
+    if (o.cvec_decode_only && !o.serve) {
+        basalt::log::error("basalt", "--cvec-decode-only requires --serve");
+        return 2;
+    }
     // the dry run (--gpu-plan) generates nothing: no token ids and no grammar forms
     if (adapter != nullptr && o.gpu_plan) {
         o.plan_spec = adapter->planned_spec(o);

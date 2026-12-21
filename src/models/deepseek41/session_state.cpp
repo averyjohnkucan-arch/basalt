@@ -119,11 +119,12 @@ model::Result Session::drain_decode_vector() {
 
 model::Result Session::set_control_vector(bool on) {
     if (!has_control_vector() || on == direction_on_) return {};
-    const int val = on ? 1 : 0;
+    static constexpr int kVals[2] = {0, 1};
+    const int* val = &kVals[on ? 1 : 0];
     for (int c = 0; c < nc_; ++c) {
         core::OnDevice here(m_.card_device(c));
         const auto st = stream_on(c);
-        if (cudaMemcpyAsync(direction_enabled_[c], &val, sizeof(int), cudaMemcpyHostToDevice, st) != cudaSuccess ||
+        if (cudaMemcpyAsync(direction_enabled_[c], val, sizeof(int), cudaMemcpyHostToDevice, st) != cudaSuccess ||
             cudaStreamSynchronize(st) != cudaSuccess)
             return {model::Status::Error, "cannot switch the session control vector"};
     }

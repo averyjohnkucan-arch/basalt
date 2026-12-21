@@ -180,18 +180,20 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     if (s == ss_) return true;
     if (!wait_commit(err)) return false;   // the last commit still works on the old session's state
     SoloGraphs cur;
-    std::copy(std::begin(exec_), std::end(exec_), std::begin(cur.exec));
-    std::copy(std::begin(exec_nr_), std::end(exec_nr_), std::begin(cur.exec_nr));
+    bool has_any = std::any_of(std::begin(commit_exec_), std::end(commit_exec_), [](cudaGraphExec_t e) { return e != nullptr; });
+    for (int cv = 0; cv < 2; ++cv) {
+        for (int t = 0; t < 9; ++t) {
+            cur.exec[cv][t] = exec_[cv][t];
+            cur.exec_nr[cv][t] = exec_nr_[cv][t];
+            cur.stale[cv][t] = stale_[cv][t];
+            cur.stale_nr[cv][t] = stale_nr_[cv][t];
+            if (cur.exec[cv][t] != nullptr || cur.exec_nr[cv][t] != nullptr) has_any = true;
+        }
+    }
     std::copy(std::begin(commit_exec_), std::end(commit_exec_), std::begin(cur.commit));
-    std::copy(std::begin(stale_), std::end(stale_), std::begin(cur.stale));
-    std::copy(std::begin(stale_nr_), std::end(stale_nr_), std::begin(cur.stale_nr));
-    std::copy(std::begin(exec_cvec_), std::end(exec_cvec_), std::begin(cur.exec_cvec));
-    std::copy(std::begin(exec_nr_cvec_), std::end(exec_nr_cvec_), std::begin(cur.exec_nr_cvec));
     std::copy(std::begin(stale_commit_), std::end(stale_commit_), std::begin(cur.stale_commit));
     cur.bound = ++bind_tick_;
-    if (std::any_of(std::begin(cur.commit), std::end(cur.commit), [](cudaGraphExec_t e) { return e != nullptr; }) ||
-        std::any_of(std::begin(cur.exec), std::end(cur.exec), [](cudaGraphExec_t e) { return e != nullptr; }) ||
-        std::any_of(std::begin(cur.exec_nr), std::end(cur.exec_nr), [](cudaGraphExec_t e) { return e != nullptr; }))
+    if (has_any)
         solo_sets_[ss_] = cur;   // (a session that captured nothing keeps no set)
     SoloGraphs nx;
     bool other = false;   // the set is another session's: each graph is pointed at `s` before it runs
@@ -204,15 +206,15 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
         nx = it->second;
         solo_sets_.erase(it);
     }
-    std::copy(std::begin(nx.exec), std::end(nx.exec), std::begin(exec_));
-    std::copy(std::begin(nx.exec_nr), std::end(nx.exec_nr), std::begin(exec_nr_));
-    std::copy(std::begin(nx.exec_cvec), std::end(nx.exec_cvec), std::begin(exec_cvec_));
-    std::copy(std::begin(nx.exec_nr_cvec), std::end(nx.exec_nr_cvec), std::begin(exec_nr_cvec_));
-    std::copy(std::begin(nx.commit), std::end(nx.commit), std::begin(commit_exec_));
-    for (int t = 0; t < 9; ++t) {
-        stale_[t] = (other || nx.stale[t]) && exec_[t] != nullptr;
-        stale_nr_[t] = (other || nx.stale_nr[t]) && exec_nr_[t] != nullptr;
+    for (int cv = 0; cv < 2; ++cv) {
+        for (int t = 0; t < 9; ++t) {
+            exec_[cv][t] = nx.exec[cv][t];
+            exec_nr_[cv][t] = nx.exec_nr[cv][t];
+            stale_[cv][t] = (other || nx.stale[cv][t]) && exec_[cv][t] != nullptr;
+            stale_nr_[cv][t] = (other || nx.stale_nr[cv][t]) && exec_nr_[cv][t] != nullptr;
+        }
     }
+    std::copy(std::begin(nx.commit), std::end(nx.commit), std::begin(commit_exec_));
     for (int f = 0; f < 2; ++f) stale_commit_[f] = (other || nx.stale_commit[f]) && commit_exec_[f] != nullptr;
     ss_ = s;
     return true;

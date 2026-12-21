@@ -95,14 +95,22 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                                   (unsigned long long) (srcs.mtp_draft_vocab.size() / 4), o.draft_vocab.c_str());
             }
             // Let a single-card serving host sleep at stream barriers while keeping CUDA's other device flags.
-            if (a3b_pack && o.serve && o.gpus.mode == basalt::program::GpuMode::One && chosen_cards.size() == 1) {
+            if (a3b_pack && o.serve && o.gpus.mode == basalt::program::GpuMode::One && chosen_cards.size() == 1 &&
+                basalt::core::exp_flag("a3b_blocking_sync", 1) != 0) {
+                const int dev = o.gpus.cards.empty() ? 0 : o.gpus.cards[0].device;
                 unsigned flags = 0;
-                if (cudaGetDeviceFlags(&flags) != cudaSuccess ||
+                if (cudaSetDevice(dev) != cudaSuccess ||
+                    cudaGetDeviceFlags(&flags) != cudaSuccess ||
                     cudaSetDeviceFlags((flags & ~cudaDeviceScheduleMask) | cudaDeviceScheduleBlockingSync) != cudaSuccess ||
                     cudaGetDeviceFlags(&flags) != cudaSuccess ||
-                    (flags & cudaDeviceScheduleMask) != cudaDeviceScheduleBlockingSync)
-                    return fatal_start_error("could not enable CUDA blocking synchronization");
-                basalt::log::info("basalt serve", "Qwen4 A3B CUDA blocking synchronization enabled");
+                    (flags & cudaDeviceScheduleMask) != cudaDeviceScheduleBlockingSync) {
+                    const cudaError_t err = cudaGetLastError();
+                    basalt::log::warn("basalt serve",
+                                      "could not enable Qwen4 A3B CUDA blocking synchronization on device %d (%s); continuing with default sync",
+                                      dev, cudaGetErrorString(err));
+                } else {
+                    basalt::log::info("basalt serve", "Qwen4 A3B CUDA blocking synchronization enabled on device %d", dev);
+                }
             }
             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
                 o.expert_cache = 0;

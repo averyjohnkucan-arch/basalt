@@ -120,17 +120,21 @@ Verifier::~Verifier() {
     for (cudaStream_t q : qs_)
         if (q) cudaStreamSynchronize(q);
     dm_free();
-    for (auto& e : exec_)
-        if (e) cudaGraphExecDestroy(e);
-    for (auto& e : exec_nr_)
-        if (e) cudaGraphExecDestroy(e);
+    for (auto& row : exec_)
+        for (auto& e : row)
+            if (e) cudaGraphExecDestroy(e);
+    for (auto& row : exec_nr_)
+        for (auto& e : row)
+            if (e) cudaGraphExecDestroy(e);
     for (auto& e : commit_exec_)
         if (e) cudaGraphExecDestroy(e);
     for (auto& kv : solo_sets_) {
-        for (auto& e : kv.second.exec)
-            if (e) cudaGraphExecDestroy(e);
-        for (auto& e : kv.second.exec_nr)
-            if (e) cudaGraphExecDestroy(e);
+        for (auto& row : kv.second.exec)
+            for (auto& e : row)
+                if (e) cudaGraphExecDestroy(e);
+        for (auto& row : kv.second.exec_nr)
+            for (auto& e : row)
+                if (e) cudaGraphExecDestroy(e);
         for (auto& e : kv.second.commit)
             if (e) cudaGraphExecDestroy(e);
     }
@@ -197,10 +201,14 @@ void Verifier::give_back() {
     const OnDevice on_device(device_);
     if (cs_) cudaStreamSynchronize(cs_);
     if (cm_) cudaStreamSynchronize(cm_);
-    for (auto& e : exec_)
-        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
-    for (auto& e : exec_nr_)
-        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
+    for (int cv = 0; cv < 2; ++cv) {
+        for (int t = 0; t < 9; ++t) {
+            if (exec_[cv][t]) { cudaGraphExecDestroy(exec_[cv][t]); exec_[cv][t] = nullptr; }
+            if (exec_nr_[cv][t]) { cudaGraphExecDestroy(exec_nr_[cv][t]); exec_nr_[cv][t] = nullptr; }
+            stale_[cv][t] = false;
+            stale_nr_[cv][t] = false;
+        }
+    }
     for (auto& e : commit_exec_)
         if (e) { cudaGraphExecDestroy(e); e = nullptr; }
     for (auto& kv : exec_bm_)

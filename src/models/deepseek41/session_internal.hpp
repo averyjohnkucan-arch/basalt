@@ -189,7 +189,7 @@ public:
     model::Result drain_decode_vector() override;
     std::string info_words() const override;
     size_t cells_bytes(int64_t positions) const override;
-    bool copies_cells() const override { return m_.sessions() > 1; }
+    bool copies_cells() const override { return nc_ == 1 && !split_ && m_.sessions() > 1; }
     bool can_copy_cells_from(const model::ModelSession& from, int64_t positions) const override;
     model::Result copy_cells_from(model::ModelSession& from, int64_t positions) override;
     void cells_restored(int64_t positions);

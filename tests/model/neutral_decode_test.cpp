@@ -1,5 +1,6 @@
 // The solo and continuous server's direction lifecycle, without a device.
 #include "program/serve/neutral_decode.hpp"
+#include "basalt/models/qwen4exp/decode/batch_key.hpp"
 
 #include <cstdio>
 #include <utility>
@@ -115,6 +116,17 @@ int main() {
         CHECK(!keep && !s.on && s.trimmed == (swapped ? -1 : 0));
         CHECK(s.events.ends_with(swapped ? "-d" : s.wrong_size ? "-drt" : "-dt"));
         CHECK(checks.empty() && ids.empty() && imgs.empty());
+    }
+    for (int rows : {1, 2, 4, 8, 16, 64}) {
+        const uint64_t k00 = core::qwen4_bkey_encode(rows, false, false);
+        const uint64_t k01 = core::qwen4_bkey_encode(rows, false, true);
+        const uint64_t k10 = core::qwen4_bkey_encode(rows, true, false);
+        const uint64_t k11 = core::qwen4_bkey_encode(rows, true, true);
+        CHECK(core::qwen4_bkey_rows(k00) == rows);
+        CHECK(core::qwen4_bkey_rows(k01) == rows);
+        CHECK(core::qwen4_bkey_rows(k10) == rows);
+        CHECK(core::qwen4_bkey_rows(k11) == rows);
+        CHECK(k00 != k01 && k00 != k10 && k00 != k11 && k01 != k10 && k01 != k11 && k10 != k11);
     }
     return failures != 0;
 }

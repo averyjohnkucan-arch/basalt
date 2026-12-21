@@ -295,6 +295,7 @@ A split or a peer's prompt stage keeps it on every card: each stage applies the 
 | `control-vector-layer-range` | entry or engine | `A B` | 1 to last layer | Flash-Next and DeepSeek V4.1. Layers it applies to, inclusive. |
 | `cvec-mode` | entry or engine | `add`, `project` | `add` | Flash-Next and DeepSeek V4.1. `add`: h += s v. `project`: h -= s (h.v) v. |
 | `cvec-dir` | entry or engine | `per-layer`, `single:L` | `per-layer` | Flash-Next and DeepSeek V4.1. Each layer's own direction, or layer L's everywhere. |
+| `cvec-decode-only` | entry or engine | switch | off | `--serve` only. Apply the loaded add/project control vector only during decode so prompt prefill stays neutral (Qwen4: `--max-running 1`; DeepSeek V4.1: single-GPU non-split with `--max-running 1`, `2`, or `4`). |
 
 ## Thinking in Responses output
 
