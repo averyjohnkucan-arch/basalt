@@ -50,6 +50,7 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
     }
     gr.split_captured = split;
     gr.n = 0;
+    gr.cap = g.n_layers;
 
     int64_t qsa_index = s.qsa_ord0;
     for (int64_t l = layer_lo; l < layer_hi; ++l) {
@@ -340,29 +341,30 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
 }
 
 void session_graphs_free(SessionGraphs& gr) {
+    const int64_t lim = gr.cap > 0 ? gr.cap : gr.n;
     if (gr.execs) {
-        for (int64_t i = 0; i < gr.n; ++i)
+        for (int64_t i = 0; i < lim; ++i)
             if (gr.execs[i] != nullptr) cudaGraphExecDestroy(gr.execs[i]);
         delete[] gr.execs;
     }
     if (gr.posts) {
-        for (int64_t i = 0; i < gr.n; ++i)
+        for (int64_t i = 0; i < lim; ++i)
             if (gr.posts[i] != nullptr) cudaGraphExecDestroy(gr.posts[i]);
         delete[] gr.posts;
     }
     if (gr.preA) {
-        for (int64_t i = 0; i < gr.n; ++i)
+        for (int64_t i = 0; i < lim; ++i)
             if (gr.preA[i] != nullptr) cudaGraphExecDestroy(gr.preA[i]);
         delete[] gr.preA;
     }
     if (gr.preB) {
-        for (int64_t i = 0; i < gr.n; ++i)
+        for (int64_t i = 0; i < lim; ++i)
             if (gr.preB[i] != nullptr) cudaGraphExecDestroy(gr.preB[i]);
         delete[] gr.preB;
     }
     for (int k = 0; k < 5; ++k) {
         if (gr.preP[k] == nullptr) continue;
-        for (int64_t i = 0; i < gr.n; ++i)
+        for (int64_t i = 0; i < lim; ++i)
             if (gr.preP[k][i] != nullptr) cudaGraphExecDestroy(gr.preP[k][i]);
         delete[] gr.preP[k];
         gr.preP[k] = nullptr;
@@ -373,6 +375,8 @@ void session_graphs_free(SessionGraphs& gr) {
     gr.posts = nullptr;
     gr.execs = nullptr;
     gr.parts_dev = nullptr;
+    gr.cap = 0;
+    gr.captured_cvec = false;
     gr.n = 0;
     gr.captured = false;
 }

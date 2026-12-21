@@ -11,18 +11,22 @@ int SessionRuntime::init_before_input() {
     }
     // Resolve once before selecting the disk identity, after the model has granted its actual slots.
     const auto& vector = o.control_vector;
+    const bool single_gpu = o.gpus.mode == basalt::program::GpuMode::One && o.gpus.cards.size() <= 1;
+    const bool dedicated_asset = vector.files.size() == 1 &&
+                                 session().dedicated_decode_vector(model_.desc(), vector.files.front().first);
     const bool dedicated = vector.files.size() == 1 &&
                            ((o.cvec_decode_only && (vector.mode == 0 || vector.mode == 1)) ||
-                            (vector.mode == 1 && session().dedicated_decode_vector(model_.desc(), vector.files.front().first)));
+                            (vector.mode == 1 && dedicated_asset));
     private_direction = dedicated &&
                         (o.batch <= 1 || o.batch == 2 || o.batch == 4) &&
                         std::all_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s->independent_decode_vector(); });
-    neutral_prefix = private_direction || (dedicated && o.batch <= 1);
+    // Legacy single-slot neutral prefill applies only on single-GPU runs without a dedicated per-session decode vector.
+    const bool legacy_neutral = dedicated && o.batch <= 1 && single_gpu && !dedicated_asset;
+    neutral_prefix = private_direction || legacy_neutral;
     if (o.cvec_decode_only && !neutral_prefix) {
         basalt::log::error(
             "basalt serve",
-            "--cvec-decode-only requires a single add/project control vector in a configuration that supports neutral prefill "
-            "(Qwen4: --max-running 1; DeepSeek: single-GPU non-split with --max-running 1, 2 or 4)");
+            "--cvec-decode-only requires a single add/project control vector in a single-GPU configuration that supports neutral prefill");
         return 2;
     }
     if (o.batch == 1 && neutral_prefix) o.batch = 0;

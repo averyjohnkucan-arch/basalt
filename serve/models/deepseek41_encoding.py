@@ -797,7 +797,12 @@ def _encode_messages_text(
     reasoning_effort: Union[str, int, None] = None,
     tail_effort: bool = False,
 ) -> str:
-    """Encode preprocessed (text-only) messages into the V4.1 prompt format."""
+    """Encode preprocessed (text-only) messages into the V4.1 prompt format.
+
+    Note: when ``tail_effort=True`` falls back to head effort (e.g. final reminder,
+    task, or assistant continuation), incremental ``context=`` callers must rebuild
+    the prefix if changing ``reasoning_effort``.
+    """
     context = context if context else []
 
     full_messages = context + messages

@@ -38,7 +38,7 @@ Upstream already has Qwen vectors and a request switch. This fork adds DeepSeek 
 
 The [request translator](../../serve/reasoning_vector.py) maps the fork's effort alias to high reasoning with optional steering. The [handler](../../serve/handler.py) gates this on dialect and endpoint. An absent vector leaves high reasoning available. The explicit top-level effort wins over nested effort. The translator copies nested request data on the alias path. Keep UI labels and policy in the client for an upstream port.
 
-The [native policy](../../src/program/serve/session_engine.cpp) requires a dedicated additive asset and checks each session's capabilities. Batched neutral prefill is experimental. See the [opt-in and cache rules](neutral-prefill.md) before testing. The related [maintainer PR #3243](https://github.com/jesdga95/basalt/pull/3243) covers DeepSeek control vectors. Review overlap again before proposing an upstream change. This fork binds intent to a request, gates each segment and restores the neutral prefix after a private decode.
+The [native policy](../../src/program/serve/session_engine.cpp) requires a dedicated additive asset (or explicit `--cvec-decode-only`) and checks each session's capabilities. Two-slot and four-slot neutral prefill with cross-slot prefix borrowing are enabled by default on single-GPU non-split runs. See the [neutral prefill and cache rules](neutral-prefill.md) for details. The related [maintainer PR #3243](https://github.com/jesdga95/basalt/pull/3243) covers DeepSeek control vectors. Review overlap again before proposing an upstream change. This fork binds intent to a request, gates each segment and restores the neutral prefix after a private decode.
 
 ## Other model changes
 
