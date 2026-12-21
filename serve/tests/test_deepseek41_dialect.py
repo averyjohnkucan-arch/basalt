@@ -78,6 +78,36 @@ class Render(unittest.TestCase):
         self.assertEqual(DeepSeek41().effort_level("high"), "high")
         self.assertEqual(DeepSeek41().effort_level(30), 30)
 
+    def test_tail_effort_emits_on_user_and_late_system_and_falls_back_otherwise(self):
+        user_tail = self.t.render([{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+                                  reasoning_effort="low", dsh_neutral=True)
+        self.assertIn(f"hi<｜System｜>Reasoning Effort: 50 ", user_tail)
+        self.assertEqual(user_tail.count("Reasoning Effort: 50 "), 1)
+
+        late_sys = self.t.render([{"role": "user", "content": "hi"}, {"role": "system", "content": "note"}],
+                                 reasoning_effort="low", dsh_neutral=True)
+        self.assertIn("note<｜System｜>Reasoning Effort: 50 ", late_sys)
+        self.assertEqual(late_sys.count("Reasoning Effort: 50 "), 1)
+
+        # Fallback to head effort when the final message cannot emit a tail effort.
+        reminder = enc.encode_messages(
+            [{"role": "user", "content": "hi"}, {"role": "latest_reminder", "content": "check"}],
+            thinking_mode="thinking", reasoning_effort="low", tail_effort=True)
+        self.assertTrue(reminder.startswith(f"{BOS}<｜System｜>Reasoning Effort: 50 "))
+        self.assertEqual(reminder.count("Reasoning Effort: 50 "), 1)
+
+        task_msg = enc.encode_messages(
+            [{"role": "user", "content": "hi", "task": "action"}],
+            thinking_mode="thinking", reasoning_effort="low", tail_effort=True)
+        self.assertTrue(task_msg.startswith(f"{BOS}<｜System｜>Reasoning Effort: 50 "))
+        self.assertEqual(task_msg.count("Reasoning Effort: 50 "), 1)
+
+        continuation = enc.encode_messages(
+            [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "partial", "wo_eos": True}],
+            thinking_mode="thinking", reasoning_effort="low", tail_effort=True)
+        self.assertTrue(continuation.startswith(f"{BOS}<｜System｜>Reasoning Effort: 50 "))
+        self.assertEqual(continuation.count("Reasoning Effort: 50 "), 1)
+
     def test_effort_is_not_written_without_thinking(self):
         out = self.t.render([{"role": "user", "content": "hi"}], enable_thinking=False, reasoning_effort="low")
         self.assertNotIn("Reasoning Effort", out)

@@ -137,8 +137,10 @@ size_t KernelOps::cache_bytes(int64_t positions) const {
 }
 
 // A checkpoint carries the window ring and the unfinished compressor group.
-// Only complete rows belong to the prefix. The spare row in cache_rows may
-// already contain tokens from the source slot's next turn.
+// Only complete rows below `positions` belong to the prefix (the spare row in
+// cache_rows may already contain tokens from the source slot's next turn).
+// Ordering: `src_stream` is synchronized before copying and `dst_stream` is
+// drained before returning so neither slot races on the copied rows.
 bool KernelOps::copy_prefix(const LayerOps& from, int64_t positions, void* src_stream, void* dst_stream) {
     const auto* src = dynamic_cast<const KernelOps*>(&from);
     if (!src || src == this || &src->m_ != &m_ || src->card_ != card_ || positions <= 0 ||

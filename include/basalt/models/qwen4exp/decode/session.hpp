@@ -199,6 +199,7 @@ struct SessionGraphs {
     /// why the CPU term is answered by Phase 3's VRAM cache and not by this pipeline.
     cudaGraphExec_t* posts = nullptr;
     bool captured = false;
+    bool captured_cvec = false;
     /// THE DEVICE ADDRESS THE GRAPHS WERE CAPTURED WITH.  The host loop copies each layer's expert outputs
     /// here before launching the next layer, and a graph bakes the POINTER, so it has to be this one.
     float* parts_dev = nullptr;
@@ -428,6 +429,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
 struct TokenGraph {
     cudaGraphExec_t exec = nullptr;
     bool captured = false;
+    bool captured_cvec = false;
     int64_t n_layers = 0;
     const float* y_src = nullptr;    ///< the pinned host staging the graph's H2D copies read (baked in)
     size_t parts_bytes = 0;

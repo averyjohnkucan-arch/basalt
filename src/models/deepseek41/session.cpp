@@ -158,9 +158,9 @@ bool Session::init_card(int card, std::string& err) {
     }
     if (!m_.control_vector().empty()) {
         if (!kernels::cvec_replicate(err)) return false;
-        const int one = 1;
+        static constexpr int kOne = 1;
         if (!buf(direction_enabled_[card], 1) ||
-            cudaMemcpyAsync(direction_enabled_[card], &one, sizeof(int), cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
+            cudaMemcpyAsync(direction_enabled_[card], &kOne, sizeof(int), cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
             err = "cannot initialize the session control-vector switch";
             return false;
         }

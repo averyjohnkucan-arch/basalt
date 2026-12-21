@@ -18,6 +18,13 @@ int SessionRuntime::init_before_input() {
                         (o.batch <= 1 || o.batch == 2 || o.batch == 4) &&
                         std::all_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s->independent_decode_vector(); });
     neutral_prefix = private_direction || (dedicated && o.batch <= 1);
+    if (o.cvec_decode_only && !neutral_prefix) {
+        basalt::log::error(
+            "basalt serve",
+            "--cvec-decode-only requires a single add/project control vector in a configuration that supports neutral prefill "
+            "(Qwen4: --max-running 1; DeepSeek: single-GPU non-split with --max-running 1, 2 or 4)");
+        return 2;
+    }
     if (o.batch == 1 && neutral_prefix) o.batch = 0;
     // one policy for the solo windows and one for the batch windows, whose rounds cost differently; --reproducible
     // prices the windows by the prior shape alone, so the picks follow the drafts' outcomes
@@ -157,7 +164,7 @@ int SessionRuntime::init_after_input() {
 }
 
 void SessionRuntime::print_info() {
-    std::printf("INFO decode_cvec=%d\n", private_direction ? 1 : 0);
+    std::printf("INFO decode_cvec=%d neutral_prefill=%d\n", private_direction ? 1 : 0, neutral_prefix ? 1 : 0);
     // continuous: the slots are state slots over a KV pool; every request runs in a slot, a lone one too (its window is
     // the solo window), so no request moves between the solo session and a slot
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
