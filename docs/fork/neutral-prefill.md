@@ -2,13 +2,13 @@
 
 The fork keeps a reusable unsteered prefix when a request switches between ordinary High and the optional decode direction. It can reuse the text up to the last input token. It reprocesses a previous steered answer as ordinary history. A prompt mismatch, compaction or eviction can still cause a fresh read.
 
-## Scope and opt-in
+## Scope and eligibility
 
-Run an isolated server with the existing DeepSeek 1214 additive asset and set `BASALT_EXPERIMENTAL_BATCH_DECODE_CVEC=1` in its environment to exercise the two-slot or four-slot path. Leave this variable unset in production pending device validation. A single eligible session uses the direct path. Restart the test process after changing the variable. The packaged DSH runtime remains a separate release.
+Single-GPU non-split runs with the DeepSeek 1214 additive asset (`deepseek-1214-decode-direction.gguf`) or explicit `--cvec-decode-only` enable neutral prefill automatically for 1, 2, or 4 slots, including cross-slot prefix borrowing on single-GPU multi-slot runs.
 
-Read the native startup lines before testing. `INFO decode_cvec=1` confirms eligibility. A zero or missing field makes the alias fall back to High with `cvec=0`. The Python warning includes an event and reason without any prompt text. If the new code is paired with an old client, an explicit legacy projection flag retains its own semantics.
+Read the native startup lines before testing. `INFO decode_cvec=1 neutral_prefill=1` confirms eligibility. A zero or missing `decode_cvec` field makes the alias fall back to High with `cvec=0`. The Python warning includes an event and reason without any prompt text. If the new code is paired with an old client, an explicit legacy projection flag retains its own semantics.
 
-Eligibility requires one additive asset with the dedicated filename `deepseek-1214-decode-direction.gguf`, loaded per-session switches, one GPU, independent batch rows, no shared graph capture, no cross-slot cell borrowing and an unfolded prompt tail. A filename cannot authenticate an asset. Verify it at installation. The model adapter supplies the asset and execution checks. The shared server chooses the policy before calculating disk identity.
+Eligibility requires one add/project control vector, loaded per-session switches, one GPU (non-split, non-peer), independent batch rows, no shared graph capture, and an unfolded prompt tail. A filename cannot authenticate an asset. Verify it at installation. The model adapter supplies the asset and execution checks. The shared server chooses the policy before calculating disk identity.
 
 This feature changes no sampling settings, slot count, KV budget, context length or vision placement. A four-slot shared pool can still queue or preempt a request. Host snapshots add one running-state image plus four bytes per saved token, image keys and allocator overhead per active steered request. Peak usage depends on the model and prefix length.
 
