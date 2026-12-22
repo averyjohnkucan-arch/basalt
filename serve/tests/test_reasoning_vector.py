@@ -135,3 +135,41 @@ class Effort(unittest.TestCase):
             self.assertEqual(record["response"]["reasoning"], {"effort": "high", "summary": "auto"})
         # The mock ends while thinking. Both the thinking pass and the forced answer inherit the request.
         self.assertEqual(calls, [True, True, False, False, True, True, True, True])
+
+    def test_refusal_max_alias(self):
+        shared = {"effort": "refusal-max", "budget": 256}
+        active = resolve_vector_effort({"reasoning": shared})
+        neutral = resolve_vector_effort({"reasoning": shared, "reasoning_effort": "max"})
+        self.assertIsInstance(active, DecodeRequest)
+        self.assertNotIsInstance(neutral, DecodeRequest)
+        self.assertFalse(neutral["experimental_speed_projection"])
+        self.assertEqual(active["reasoning"], {"effort": "max", "budget": 256})
+        self.assertEqual(active["reasoning_effort"], "max")
+        self.assertEqual(shared, {"effort": "refusal-max", "budget": 256})
+        self.assertIn(" cvec=1", ProcessEngine.sampling_keys(bind_vector(active, {"decode_cvec": 1})))
+        self.assertIn(" cvec=0", ProcessEngine.sampling_keys(bind_vector(active, {"decode_cvec": 0})))
+
+        for tpl_effort in ("max", "100", 100):
+            req = {
+                "reasoning_effort": " Refusal-Max ",
+                "messages": [{"role": "user", "content": "hello"}],
+                "chat_template_kwargs": {"reasoning_effort": tpl_effort},
+            }
+            out = resolve_vector_effort(req)
+            self.assertIsInstance(out, DecodeRequest)
+            messages, tools, kw = openai_to_messages(out)
+            template = DeepseekTemplate()
+            self.assertEqual(template.render(messages, tools, **kw),
+                             template.render(messages, tools, reasoning_effort="max"))
+            self.assertEqual(responses.template_kwargs(out), {"reasoning_effort": "max"})
+
+        for conflict in (
+            {"reasoning_effort": "refusal-max", "reasoning": {"effort": "high"}},
+            {"reasoning_effort": "refusal-max", "reasoning": {"effort": "refusal"}},
+            {"reasoning_effort": "refusal", "reasoning": {"effort": "refusal-max"}},
+            {"reasoning_effort": "high", "reasoning": {"effort": "refusal-max"}},
+            {"reasoning_effort": "refusal-max", "chat_template_kwargs": {"reasoning_effort": "high"}},
+            {"reasoning_effort": "refusal-max", "chat_template_kwargs": {"reasoning_effort": 75}},
+        ):
+            with self.assertRaises(ValueError):
+                resolve_vector_effort(conflict)
