@@ -161,7 +161,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         if (const auto code = parse_options(argc, argv, *out, adapter)) return *code;
     }
     CommonOptions& o = *out;
-    if (o.cvec_decode_only && !o.serve) {
+    if (o.cvec_decode_only && !o.serve && !o.gpu_plan) {
         basalt::log::error("basalt", "--cvec-decode-only requires --serve");
         return 2;
     }
