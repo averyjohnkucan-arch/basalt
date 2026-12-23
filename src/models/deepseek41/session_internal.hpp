@@ -183,6 +183,7 @@ public:
     double off_card_expert_share() const override;
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     bool has_control_vector() const { return direction_enabled_[0] != nullptr; }
+    bool allows_legacy_neutral_prefill() const override { return false; }
     model::Result set_control_vector(bool on) override;
     bool disk_identity_extra(std::string& out) const override {
         if (!has_control_vector()) return true;

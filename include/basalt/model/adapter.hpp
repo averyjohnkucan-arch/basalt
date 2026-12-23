@@ -331,6 +331,8 @@ public:
     virtual bool dedicated_decode_vector(const ModelDesc&, const std::string&) const { return false; }
     /// Can this session independently switch its additive direction at the decode anchor and rewind safely?
     virtual bool independent_decode_vector() const { return false; }
+    /// Whether this session permits legacy single-slot neutral prefill when independent_decode_vector() is false.
+    virtual bool allows_legacy_neutral_prefill() const { return true; }
     /// Join asynchronous readers before a private decode's running state or backing is replaced.
     virtual Result drain_decode_vector() { return {Status::NotImplemented, "no independent decode vector"}; }
     /// Whether a slot's request may carry a logit bias beside other slots' windows (each slot's own bias applies to its windows).

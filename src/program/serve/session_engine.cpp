@@ -20,8 +20,8 @@ int SessionRuntime::init_before_input() {
     private_direction = dedicated &&
                         (o.batch <= 1 || o.batch == 2 || o.batch == 4) &&
                         std::all_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s->independent_decode_vector(); });
-    // Legacy single-slot neutral prefill applies on single-GPU non-DeepSeek runs (DeepSeek gates via independent_decode_vector).
-    const bool legacy_neutral = dedicated && o.batch <= 1 && single_gpu && model_.desc().arch != "deepseek41";
+    // Legacy single-slot neutral prefill applies on single-GPU sessions that allow it.
+    const bool legacy_neutral = dedicated && o.batch <= 1 && single_gpu && session().allows_legacy_neutral_prefill();
     neutral_prefix = private_direction || legacy_neutral;
     if (o.cvec_decode_only && !neutral_prefix) {
         basalt::log::error(
