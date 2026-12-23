@@ -44,7 +44,7 @@ struct Cvec {
 /// Empty when buffer sizes are invalid.
 inline std::string cvec_identity(const std::vector<float>& dir, const std::vector<float>& s, int mode, int first,
                                  int last, int64_t n_embd, int64_t hc) {
-    if (s.empty() || n_embd < 1 || dir.size() != s.size() * (size_t) n_embd) return {};
+    if (s.empty() || n_embd < 1 || dir.size() != s.size() * (size_t) n_embd * (mode == 2 ? 2u : 1u)) return {};
     auto mix = [](uint64_t h, uint64_t v) {
         h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
         h *= 0xbf58476d1ce4e5b9ULL;
