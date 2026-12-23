@@ -264,7 +264,8 @@ int sessions(Context& context) {
     // graph set for a one-slot batch would charge the reserve again at first decode.
     if (o.preallocate_kv && o.batch == 1 && !multi_gpu) o.batch = 0;
     // (a dense model has no expert cache to give the unbacked cells' VRAM to: its K/V is backed whole)
-    if (o.control_vector.mode == 2 && o.batch > 1) return fatal_start_error("The per-turn writer edit requires a single execution slot");
+    if (o.control_vector.mode == 2 && (o.batch > 1 || tp_on || multi_gpu))
+        return fatal_start_error("The per-turn writer edit requires a single execution slot on one GPU");
     const int64_t host_qsa = (100 - o.qwen_kv_gpu_percent) * g.n_qsa_layers() / 100;
     if (o.qwen_gpu_index && (!host_qsa || o.kv != "k8v4" || o.max_context != 1048576))
         return fatal_start_error("--qwen-gpu-index requires preallocated 1M K8V4 KV with a 50 or 80 percent GPU share");
