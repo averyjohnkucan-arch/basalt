@@ -107,6 +107,7 @@ Verifier::~Verifier() {
         Verifier* me = this;
         slot.compare_exchange_strong(me, nullptr);
     }
+    ple_async_stop();
     const OnDevice on_device(device_);
     if (cs_) cudaStreamSynchronize(cs_);
     if (cm_) cudaStreamSynchronize(cm_);
@@ -126,8 +127,9 @@ Verifier::~Verifier() {
     for (auto& row : exec_nr_)
         for (auto& e : row)
             if (e) cudaGraphExecDestroy(e);
-    for (auto& e : commit_exec_)
-        if (e) cudaGraphExecDestroy(e);
+    for (auto& f : commit_exec_)
+        for (auto& e : f)
+            if (e) cudaGraphExecDestroy(e);
     for (auto& kv : solo_sets_) {
         for (auto& row : kv.second.exec)
             for (auto& e : row)
@@ -135,8 +137,9 @@ Verifier::~Verifier() {
         for (auto& row : kv.second.exec_nr)
             for (auto& e : row)
                 if (e) cudaGraphExecDestroy(e);
-        for (auto& e : kv.second.commit)
-            if (e) cudaGraphExecDestroy(e);
+        for (auto& row : kv.second.commit)
+            for (auto& e : row)
+                if (e) cudaGraphExecDestroy(e);
     }
     for (auto& kv : exec_bm_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
@@ -202,15 +205,16 @@ void Verifier::give_back() {
     if (cs_) cudaStreamSynchronize(cs_);
     if (cm_) cudaStreamSynchronize(cm_);
     for (int cv = 0; cv < 2; ++cv) {
-        for (int t = 0; t < 9; ++t) {
+        for (int t = 0; t < kSoloWidths; ++t) {
             if (exec_[cv][t]) { cudaGraphExecDestroy(exec_[cv][t]); exec_[cv][t] = nullptr; }
             if (exec_nr_[cv][t]) { cudaGraphExecDestroy(exec_nr_[cv][t]); exec_nr_[cv][t] = nullptr; }
             stale_[cv][t] = false;
             stale_nr_[cv][t] = false;
         }
     }
-    for (auto& e : commit_exec_)
-        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
+    for (auto& f : commit_exec_)
+        for (auto& e : f)
+            if (e) { cudaGraphExecDestroy(e); e = nullptr; }
     for (auto& kv : exec_bm_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
     for (auto& kv : commit_bm_)
@@ -286,7 +290,7 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, int64_t k, int m
     head_mixed_ = b.take<float>(T * N); head_inj_ = b.take<float>(HC);
     sh_gate_ = b.take<float>(T * (uint64_t) g.ffn_width());
     sh_up_ = b.take<float>(T * (uint64_t) g.ffn_width()); sh_g_ = b.take<float>(T + 4);
-    head_logits_ = b.take<float>(T * (uint64_t) n_vocab_);
+    if (tp_rank_ != 1) head_logits_ = b.take<float>(T * (uint64_t) n_vocab_);
     if (head_on_ && head_form_.vproxy_bytes > 0) {
         vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q6k_vhead_scratch_bytes());
         head_from_d_ = b.take<int32_t>(4);
@@ -294,6 +298,9 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, int64_t k, int m
     if (head_on_ && head_form_.screened()) {
         vhead_scratch_ = b.take<uint8_t>(head_form_.i8 ? basalt::kernels::i8p_vhead_scratch_bytes()
                                                                    : basalt::kernels::q80p_vhead_scratch_bytes());
+        head_keep_d_ = b.take<int32_t>(1);
+    } else if (tp_sync_ != nullptr) {
+        vhead_scratch_ = b.take<uint8_t>(basalt::kernels::i8p_vhead_scratch_bytes());
         head_keep_d_ = b.take<int32_t>(1);
     }
     hist_snap_ = b.take<float>(T * HS);
@@ -339,7 +346,7 @@ void Verifier::prepare_device() {
 }
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
-                    const NativeHead* head, int max_t, std::string& err) {
+                    const NativeHead* head, int max_t, std::string& err, int max_seg, int max_solo) {
     g_diag_verifier.store(this);
     diag_verify_fn().store(&diag_active_verifier);
     for (auto& slot : g_live) {
@@ -359,6 +366,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     head_form_ = head != nullptr ? head->form() : NativeHead::Form{};
     max_t = plan_rows(g, ss.k, max_t);
     max_t_ = max_t;
+    batch_seg_max_ = std::clamp(max_seg, 1, (int) basalt::kernels::kSegMaxT);
+    solo_max_t_ = std::clamp(max_solo, 1, (int) basalt::kernels::kVerifySegMaxT);
     sampling_.greedy = true;      // a fresh verifier samples greedily until set_sampling says otherwise
     sampling_.temperature = 0.0f;
     if (max_t < 2 || max_t > basalt::kernels::kVerifyMaxT) {
@@ -558,7 +567,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     all_resident_ = false;
     ar_off_ = false;
     if (h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
-    if (hits.h_res != nullptr && hits.d_res != nullptr && hits.cache_base != nullptr) {
+    if (tp_sync_ != nullptr) {
+        all_resident_ = true;
+    } else if (hits.h_res != nullptr && hits.d_res != nullptr && hits.cache_base != nullptr) {
         {
             bool all_ok = true;
             for (int64_t l = lb_; l < le_ && all_ok; ++l) {
@@ -599,10 +610,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             tally_ = nullptr;
         }
     }
-    if (!dm_init(err)) return false;
+    if (tp_sync_ == nullptr && !dm_init(err)) return false;
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,
                  (double) arena_b / 1048576.0,
-                 all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");
+                 tp_sync_ != nullptr ? (tp_rank_ == 0 ? " (TP=2 rank 0: zero-doorbell graph)" : " (TP=2 rank 1: zero-doorbell graph)")
+                                     : (all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : ""));
     return true;
 }
 

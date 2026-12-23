@@ -207,7 +207,7 @@ int main() {
                 core::ExpertTier::Lookup lk;
                 CHECK(tier.lookup(l, ids, 12, lk, err));
                 tier.fetch(l, lk);
-                tier.await_fetch(nullptr);
+                tier.await_fetch(nullptr, err);
                 tier.promote(l, lk);
                 tier.mark_gap(nullptr);
                 tier.pump(l, 3);
@@ -470,7 +470,7 @@ int main() {
                     core::ExpertTier::Lookup lk;
                     CHECK(tier.lookup(l, ids, 6, lk, err));
                     tier.fetch(l, lk);
-                    tier.await_fetch(nullptr);
+                    tier.await_fetch(nullptr, err);
                     tier.promote(l, lk);
                     tier.mark_gap(nullptr);
                     tier.pump(l, 3);
@@ -584,7 +584,7 @@ int main() {
                         core::ExpertTier::Lookup lk;
                         CHECK(tier.lookup(l, ids, 4, lk, err));
                         if (tier.fetch(l, lk) > 0) {
-                            tier.await_fetch(nullptr);
+                            tier.await_fetch(nullptr, err);
                             tier.release_fetch(nullptr);
                         }
                         tier.promote(l, lk);
@@ -675,7 +675,7 @@ int main() {
                             core::ExpertTier::Lookup lk;
                             CHECK(tier2.lookup(l, ids, 4, lk, err));
                             if (tier2.fetch(l, lk) > 0) {
-                                tier2.await_fetch(nullptr);
+                                tier2.await_fetch(nullptr, err);
                                 tier2.release_fetch(nullptr);
                             }
                             tier2.promote(l, lk);
@@ -706,7 +706,7 @@ int main() {
                                 CHECK(small_fetched > 0);
                             }
                             if (n_f > 0) {
-                                tier2.await_fetch(nullptr);
+                                tier2.await_fetch(nullptr, err);
                                 tier2.release_fetch(nullptr);
                             }
                             tier2.settle();
@@ -848,7 +848,7 @@ int main() {
                                 }
                                 core::ExpertTier::Lookup lk;
                                 CHECK(tier3.lookup(l, ids, 4, lk, err));
-                                if (tier3.fetch(l, lk) > 0) tier3.await_fetch(nullptr);
+                                if (tier3.fetch(l, lk) > 0) tier3.await_fetch(nullptr, err);
                                 tier3.promote(l, lk);
                                 tier3.mark_gap(nullptr);
                                 tier3.pump(l, 4);

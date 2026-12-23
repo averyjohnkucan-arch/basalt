@@ -181,8 +181,12 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
 
 bool Session::can_copy_cells_from(const model::ModelSession& from, int64_t positions) const {
     const auto* src = dynamic_cast<const Session*>(&from);
-    return src && src != this && &src->m_ == &m_ && copies_cells() && ops_ && src->ops_ &&
-           positions > 0 && positions <= src->kv_valid_ && positions <= (int64_t) src->hist_.size();
+    if (!src || src == this || &src->m_ != &m_ || !copies_cells() || !ops_ || !src->ops_ ||
+        positions <= 0 || positions > src->kv_valid_ || positions > (int64_t) src->hist_.size())
+        return false;
+    for (int c = 0; c < nc_; ++c)
+        if (!op_[c] || !src->op_[c]) return false;
+    return true;
 }
 
 model::Result Session::copy_cells_from(model::ModelSession& from, int64_t positions) {
@@ -191,9 +195,12 @@ model::Result Session::copy_cells_from(model::ModelSession& from, int64_t positi
     const auto& src = static_cast<const Session&>(from);
     std::string err;
     if (!ensure_positions(positions, err)) return {model::Status::Error, err};
-    for (int c = 0; c < nc_; ++c)
-        if (!op_[c]->copy_prefix(*src.op_[c], positions, src.stream_on(c), stream_on(c)))
-            return {model::Status::Error, "deepseek41: copying a slot checkpoint failed"};
+    for (int c = 0; c < nc_; ++c) {
+        if (!op_[c]->copy_prefix(*src.op_[c], positions, src.stream_on(c), stream_on(c), err)) {
+            kv_valid_ = 0;
+            return {model::Status::Error, err.empty() ? "deepseek41: copying a slot checkpoint failed" : err};
+        }
+    }
     cells_restored(positions);
     // Engram needs the same token history as a disk restore. The caller
     // mounts the checkpoint's running state after the cells are in place.
@@ -240,6 +247,21 @@ std::string Session::kv_pool_line() const {
     std::snprintf(line, sizeof line, "KV pool %.0f of %.0f MiB free, this slot backs %.0f MiB", (double) p.free() / 1048576.0,
                   (double) p.budget() / 1048576.0, (double) backed / 1048576.0);
     return line;
+}
+
+int Session::kv_fits_after(int64_t positions, const ModelSession& freed) {
+    if (positions > m_.context()) return 0;
+    const auto* other = dynamic_cast<const Session*>(&freed);
+    if (!other || &other->m_ != &m_) return -1;
+    std::array<core::KvCardNeed, 2> cards{};
+    size_t n = 0;
+    for (int c = 0; c < nc_; ++c) {
+        if (!op_[(size_t) c] || !other->op_[(size_t) c]) continue;
+        const core::SharedKvPool& shared = m_.kv_pool(c);
+        const std::lock_guard<std::mutex> lk(shared.mu);
+        cards[n++] = {op_[(size_t) c]->kv_growth(positions), shared.pool.free(), other->op_[(size_t) c]->kv_pool_held()};
+    }
+    return core::kv_pool_fits_after(cards.data(), n);
 }
 
 // Each card's expert tier wants the slots that caches closed back (core::ExpertTier::closed_wanted).

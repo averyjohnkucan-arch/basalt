@@ -176,13 +176,20 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
 }
 
 bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
+    const OnDevice on_device(device_);
     if (s == nullptr || ss_ == nullptr) { err = "verify: bind_session without a session"; return false; }
     if (s == ss_) return true;
     if (!wait_commit(err)) return false;   // the last commit still works on the old session's state
     SoloGraphs cur;
-    bool has_any = std::any_of(std::begin(commit_exec_), std::end(commit_exec_), [](cudaGraphExec_t e) { return e != nullptr; });
+    bool has_any = false;
+    for (int f = 0; f < 2; ++f)
+        for (int k = 0; k < kCommitBuckets; ++k) {
+            cur.commit[f][k] = commit_exec_[f][k];
+            cur.stale_commit[f][k] = stale_commit_[f][k];
+            if (cur.commit[f][k] != nullptr) has_any = true;
+        }
     for (int cv = 0; cv < 2; ++cv) {
-        for (int t = 0; t < 9; ++t) {
+        for (int t = 0; t < kSoloWidths; ++t) {
             cur.exec[cv][t] = exec_[cv][t];
             cur.exec_nr[cv][t] = exec_nr_[cv][t];
             cur.stale[cv][t] = stale_[cv][t];
@@ -190,8 +197,6 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
             if (cur.exec[cv][t] != nullptr || cur.exec_nr[cv][t] != nullptr) has_any = true;
         }
     }
-    std::copy(std::begin(commit_exec_), std::end(commit_exec_), std::begin(cur.commit));
-    std::copy(std::begin(stale_commit_), std::end(stale_commit_), std::begin(cur.stale_commit));
     cur.bound = ++bind_tick_;
     if (has_any)
         solo_sets_[ss_] = cur;   // (a session that captured nothing keeps no set)
@@ -207,15 +212,18 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
         solo_sets_.erase(it);
     }
     for (int cv = 0; cv < 2; ++cv) {
-        for (int t = 0; t < 9; ++t) {
+        for (int t = 0; t < kSoloWidths; ++t) {
             exec_[cv][t] = nx.exec[cv][t];
             exec_nr_[cv][t] = nx.exec_nr[cv][t];
             stale_[cv][t] = (other || nx.stale[cv][t]) && exec_[cv][t] != nullptr;
             stale_nr_[cv][t] = (other || nx.stale_nr[cv][t]) && exec_nr_[cv][t] != nullptr;
         }
     }
-    std::copy(std::begin(nx.commit), std::end(nx.commit), std::begin(commit_exec_));
-    for (int f = 0; f < 2; ++f) stale_commit_[f] = (other || nx.stale_commit[f]) && commit_exec_[f] != nullptr;
+    for (int f = 0; f < 2; ++f)
+        for (int k = 0; k < kCommitBuckets; ++k) {
+            commit_exec_[f][k] = nx.commit[f][k];
+            stale_commit_[f][k] = (other || nx.stale_commit[f][k]) && commit_exec_[f][k] != nullptr;
+        }
     ss_ = s;
     return true;
 }
@@ -227,9 +235,10 @@ int Verifier::solo_set_count() const {
 }
 
 bool Verifier::warm_session(SessionState* s, std::string& err, bool fresh) {
+    const OnDevice on_device(device_);
     SessionState* home = ss_;
     if (!bind_session(s, err, fresh)) return false;
-    bool ok = refresh_ar(err) && capture_commit(err);
+    bool ok = refresh_ar(err) && capture_commit(solo_max_t(), err);   // every bucket up to the widest
     for (int T = 1; ok && T <= solo_max_t(); ++T) ok = capture(T, err);
     std::string e2;
     if (!bind_session(home, e2) && ok) { err = e2; return false; }
@@ -237,9 +246,13 @@ bool Verifier::warm_session(SessionState* s, std::string& err, bool fresh) {
 }
 
 bool Verifier::warm_graphs(std::string& err) {
-    if (!refresh_ar(err)) return false;
-    for (int T = 1; T <= solo_max_t(); ++T)
-        if (!capture(T, err)) return false;
+    {
+        const OnDevice on_device(device_);
+        if (!refresh_ar(err)) return false;
+        for (int T = 1; T <= solo_max_t(); ++T)
+            if (!capture(T, err)) return false;
+    }
+    if (tp_peer_ != nullptr && !tp_peer_->warm_graphs(err)) return false;
     // the batch windows' graphs, one per row count, are captured by their first window (stage_batch), their room made
     // from the expert cache then, so a start holds none of them
     return true;
