@@ -266,18 +266,20 @@ bool parse_ple_format(const TensorInfo& t, int hd, PleFormat& fmt, int& exl3_k, 
     else if (std::strcmp(t.type_name(), "Q5_1") == 0) fmt = PleFormat::Q5_1;
     else if (std::strcmp(t.type_name(), "Q8_0") == 0) fmt = PleFormat::Q8_0;
     else if (std::strcmp(t.type_name(), "BF16") == 0) fmt = PleFormat::BF16;
+    else if (std::strcmp(t.type_name(), "F8_E4M3") == 0) fmt = PleFormat::F8_E4M3;
     else if (t.type > (uint32_t) PLE_EXL3_TYPE_BASE && t.type <= (uint32_t) PLE_EXL3_TYPE_BASE + 8) {
         fmt = PleFormat::EXL3;
         exl3_k = (int) t.type - PLE_EXL3_TYPE_BASE;
     } else {
         return false;
     }
-    rb = fmt == PleFormat::EXL3   ? (uint32_t) ple_exl3_row_bytes(exl3_k, hd)
-         : fmt == PleFormat::Q8_0 ? (uint32_t) (hd / 32) * 34
-         : fmt == PleFormat::Q5_0 ? (uint32_t) (hd / 32) * 22
-         : fmt == PleFormat::Q5_1 ? (uint32_t) (hd / 32) * 24
-         : fmt == PleFormat::BF16 ? (uint32_t) hd * 2
-                                  : (uint32_t) (hd / 32) * 18;
+    rb = fmt == PleFormat::EXL3      ? (uint32_t) ple_exl3_row_bytes(exl3_k, hd)
+         : fmt == PleFormat::Q8_0    ? (uint32_t) (hd / 32) * 34
+         : fmt == PleFormat::Q5_0    ? (uint32_t) (hd / 32) * 22
+         : fmt == PleFormat::Q5_1    ? (uint32_t) (hd / 32) * 24
+         : fmt == PleFormat::BF16    ? (uint32_t) hd * 2
+         : fmt == PleFormat::F8_E4M3 ? (uint32_t) hd
+                                     : (uint32_t) (hd / 32) * 18;
     return rb > 0;
 }
 }  // namespace
