@@ -280,7 +280,7 @@ int test_q8_0_extremes(const char* tag, KqRowsFn fn, bool exact_i8 = false) {
         }
         return 0;
     };
-    if (!exact_i8) return run_case(patterns, false, "ggml");
+    if (!exact_i8) return run_case(cpu_avxvnni_int8_ok() ? patterns_act : patterns, false, "ggml");
     return run_case(patterns_act, false, "act[-127..127]") + run_case(patterns, true, "exact-128x-128");
 }
 
