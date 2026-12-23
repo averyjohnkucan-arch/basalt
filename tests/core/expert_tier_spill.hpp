@@ -54,19 +54,26 @@ static int check_spill(const std::string& path, int fd, const std::vector<uint8_
         }
         tier.settle();
         if (mode == 1) {
-            // A fixed home can still be displaced by a frequent scratch hit with no extension slots.
+            // Spill hits stream through scratch without evicting permanent slots on cold misses, and still graduate
+            // into permanent VRAM slots after kPromoteUses hits under the adaptive PCIe/CPU split.
             int32_t e = kSlots + 1;
             while (e < kExperts && !tier.locate(0, e).pinned) ++e;
-            if (e == kExperts) return 1;
+            int32_t e2 = e + 1;
+            while (e2 < kExperts && !tier.locate(0, e2).pinned) ++e2;
+            if (e >= kExperts || e2 >= kExperts) return 1;
+            const int32_t pair[] = {e, e2};
+            const int start[] = {0, 2, 3};
             for (int use = 0; use < core::policy::kPromoteUses; ++use) {
                 tier.begin_token(1);
                 core::ExpertTier::Lookup lk;
-                CHECK(tier.lookup(0, &e, 1, lk, err));
-                CHECK(tier.fetch(0, lk) == 1);
+                CHECK(tier.lookup(0, pair, 2, lk, err));
+                CHECK(tier.fetch_rows(0, lk, start) == 1);
+                CHECK(lk.fetched[0] && !lk.fetched[1]);
                 tier.await_fetch(nullptr, err);
                 tier.release_fetch(nullptr);
                 tier.pump(-1, core::ExpertTier::kAllPieces);
                 tier.settle();
+                if (use == 0) CHECK(!tier.locate(0, e).dev);
             }
             const auto hot = tier.locate(0, e);
             CHECK(hot.dev);
