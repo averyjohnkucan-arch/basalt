@@ -22,7 +22,8 @@ static int check_spill(const std::string& path, int fd, const std::vector<uint8_
         spec.fetch_scratch = 4;
         spec.fetch_spill_hits = mode != 0;
         spec.diag_tier_frozen = mode == 2;
-        core::ExpertTier tier(spec);
+        auto tier_p = std::make_unique<core::ExpertTier>(spec);
+        auto& tier = *tier_p;
         core::LoadPlan plan;
         std::string err;
         core::Loader loader;
@@ -44,7 +45,7 @@ static int check_spill(const std::string& path, int fd, const std::vector<uint8_
             CHECK(!lk.fetched[0] && lk.fetched[1] == (mode == 1) && !lk.fetched[2]);
             CHECK(lk.host[2] && !lk.dev[2] && !lk.peer[2]);
             if (n && lk.dev[1]) {
-                tier.await_fetch(nullptr, err);
+                CHECK(tier.await_fetch(nullptr, err));
                 CHECK(cudaMemcpy(back.data(), lk.dev[1], blob, cudaMemcpyDeviceToHost) == cudaSuccess);
                 CHECK(std::memcmp(back.data(), data.data() + ((size_t) l * kExperts + ids[1]) * blob, blob) == 0);
                 tier.release_fetch(nullptr);
@@ -69,7 +70,7 @@ static int check_spill(const std::string& path, int fd, const std::vector<uint8_
                 CHECK(tier.lookup(0, pair, 2, lk, err));
                 CHECK(tier.fetch_rows(0, lk, start) == 1);
                 CHECK(lk.fetched[0] && !lk.fetched[1]);
-                tier.await_fetch(nullptr, err);
+                CHECK(tier.await_fetch(nullptr, err));
                 tier.release_fetch(nullptr);
                 tier.pump(-1, core::ExpertTier::kAllPieces);
                 tier.settle();

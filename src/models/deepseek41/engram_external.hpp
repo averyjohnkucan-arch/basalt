@@ -1,6 +1,7 @@
 // Optional external DeepSeek Engram: validate the original adjacent GGUF table views.
 #pragma once
 #include "basalt/artifact/gguf_reader.hpp"
+#include "models/deepseek41/engram_rows.hpp"
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -26,7 +27,8 @@ inline bool external_engram_offset(const std::string& path, uint64_t rows, uint3
     try {
         GgufFile file(path);
         if (rows == 0 || row_bytes == 0 || row_values != 256 ||
-            (type != 20 && type != 39) || file.tensors().size() != layers.size() || layers.empty()) {
+            engram_row_bytes(type, row_values) != row_bytes ||
+            file.tensors().size() != layers.size() || layers.empty()) {
             err = "external Engram: incompatible table geometry";
             return false;
         }
