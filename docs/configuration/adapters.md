@@ -55,7 +55,7 @@ Without a config file, `--adapter FILE[,scale=S][,layers=A-B][,mode=add|project]
 
 | Model | An adapter may change |
 |---|---|
-| Qwen3.8-Flash-Next, Qwen4-35B-A3B | The attention and DeltaNet projections, the shared expert, the routed experts' down projection, the output head, the token embedding |
+| Qwen3.8-Flash-Next, Qwen4-35B-A3B | The attention and DeltaNet projections, the shared expert, the routed experts' down projection, the PLE value projection, the output head, the token embedding |
 | Muse Glimmer 1.5 | The attention projections with their gate, the MLP, the token embedding |
 | Mistral 5 Nano | The attention and DeltaProduct projections, the dense MLP, the shared expert, the routed experts' two latent projections |
 | DeepSeek 4.1 | The attention's latent, query and output projections, the shared expert, the Engram projection |
@@ -68,7 +68,7 @@ its weights. For Mistral 5 Nano and DeepSeek 4.1, `python3 tools/edit_to_gguf.py
 
 A file that changes anything else stops the start with a line that names it: the router, the routed experts' gate and up
 projections, the hyper-connection matrices, normalization layers, the vision encoder. So do DoRA, a trained bias, whole modules
-saved beside the factors, a rank above 256, pickled files (`.bin`, `.pt`) and an adapter made for another model. Nothing is skipped silently.
+saved beside the factors, a rank above 512, pickled files (`.bin`, `.pt`) and an adapter made for another model. Nothing is skipped silently.
 
 `basalt config check FILE` finds a wrong entry without starting anything: an unknown `base`, a `base` that is an adapter entry, an
 engine setting in an adapter entry, a wrong value under `adapter`. The adapter files themselves are read at the start.

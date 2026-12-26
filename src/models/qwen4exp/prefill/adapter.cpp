@@ -37,6 +37,13 @@ void Prefill::Run::Chunk::adapt_embedding(int64_t t, int64_t rows) {
                                           rows, m.cs);
 }
 
+void Prefill::Run::Chunk::adapt_ple_value(const float* x, float* y, int64_t rows) {
+    if (!adapted(1, Proj::PleValue)) return;
+    const basalt::adapter::Step step{adapter_place(1, Proj::PleValue), y, N};
+    basalt::adapter::chunk(*g.adapters, m.device, owner.adapter_, {&step, 1}, x, basalt::adapter::Num::F32,
+                           basalt::adapter::Num::F32, rows, m.ad_z, m.cs);
+}
+
 bool Prefill::adapted_experts() const {
     if (adapter_ < 0) return false;
     const core::ModelGeometry& g = *impl_->g;

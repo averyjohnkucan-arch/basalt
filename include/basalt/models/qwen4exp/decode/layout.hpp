@@ -72,7 +72,8 @@ struct ModelGeometry {
 
     bool gdn_gate_silu = false;    ///< the GDN output gate is silu(z); false: sigmoid(z) (`ssm.output_gate_activation`)
 
-    // per-layer embeddings (PLE): the layer it feeds, the table's row width and the id that ends a document
+    // per-layer embeddings (PLE): whether present, the layer it feeds, the table's row width and the id that ends a document
+    bool has_ple = true;
     int64_t ple_layer = 1;
     int64_t ple_dim = 160;
     int64_t ple_eos = 248044;

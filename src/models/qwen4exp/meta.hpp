@@ -111,12 +111,15 @@ inline std::string geometry_from_meta(const Meta& g, core::ModelGeometry& out) {
                        "', the engine knows sigmoid and silu";
     }
     // the per-layer embeddings: one layer, a row width and an end id, all the pack's own
+    out.has_ple = false;
     if (const MetaValue* v = g.get("qwen4exp.ple.layers")) {
         if (v->items.size() > 1)
             refused += std::string(refused.empty() ? "" : "; ") + "qwen4exp.ple.layers names " +
                        std::to_string(v->items.size()) + " layers, the engine feeds one";
-        else if (v->items.size() == 1)
+        else if (v->items.size() == 1) {
+            out.has_ple = true;
             out.ple_layer = (int64_t) v->items[0].u;
+        }
     }
     if (const MetaValue* v = g.get("qwen4exp.embedding_length_per_layer_input")) out.ple_dim = (int64_t) v->u;
     if (const MetaValue* v = g.get("qwen4exp.ple.eos_token_id")) out.ple_eos = (int64_t) v->u;

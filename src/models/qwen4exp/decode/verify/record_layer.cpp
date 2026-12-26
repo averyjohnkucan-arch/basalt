@@ -103,6 +103,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 return false;
             }
         }
+        if (touched(1, basalt::models::qwen4exp::Proj::PleValue))
+            adapt(1, {{basalt::models::qwen4exp::Proj::PleValue, ple_side ? v_.ple_val_ : v_.z_, N}}, v_.ple_, N, kAdMain, cs);
         PleWindowArgs pa;
         pa.R = Rt(0); pa.block_out = v_.bo_; pa.inject = v_.inj2_;
         pa.key = ple_side ? v_.ple_key_ : v_.xn_;

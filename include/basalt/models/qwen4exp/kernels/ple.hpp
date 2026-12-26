@@ -90,7 +90,7 @@ struct PleOut {
 uint64_t ple_block_scratch_bytes();
 
 void ple_block(const float* emb, const float* hidden, const float* hist_rows, const PleWeights& w,
-               PleOut& out, void* scratch, void* stream);
+               PleOut& out, void* scratch, void* stream, const float* value_override = nullptr);
 
 void ple_block_projected(const float* projected_key, const float* projected_value, const float* hidden,
                          const float* hist_rows, const PleWeights& w, PleOut& out, void* scratch, void* stream);
