@@ -1,0 +1,41 @@
+{
+  "format": "dsh-local-model",
+  "version": 1,
+  "engine": "basalt",
+  "name": "Basalt 35B A3B NVFP4 · NVFP4 KV · DFlash2 K7 · p10026.2/d553.1 - p6028.8/d100.1",
+  "settings": {
+    "context": 1048576,
+    "kv": "nvfp4",
+    "vision": true,
+    "diskCacheMiB": 16384,
+    "diskCacheQueueMiB": 2048,
+    "ramCacheMiB": 8192,
+    "vramReserveMiB": 576,
+    "answerRoom": 0,
+    "residentBudgetGiB": 0,
+    "ramReserveMiB": 2048,
+    "specWindow": 8,
+    "drafter": "dflash2",
+    "draftExperts": 0,
+    "maxRunning": 1,
+    "kvResident": 0,
+    "cpuSet": "0,8-23",
+    "qwenHybridPlacement": "fixed",
+    "engineOptions": {
+      "pool-workers": 16,
+      "pool-affinity": "all",
+      "ple-io": "ram",
+      "prefill": 4096
+    },
+    "profileBudgetsVersion": 1
+  },
+  "files": [
+    {
+      "id": "0",
+      "role": "model",
+      "name": "Qwen4-35B-A3B-NVFP4.basalt",
+      "size": 34384266513,
+      "md5": "2d039181619acae09367e25f02e1c65e"
+    }
+  ]
+}

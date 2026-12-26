@@ -53,6 +53,7 @@ jobs:
           python3 tools/check_changelog.py --release "$TAG" --history --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/at-tag/docs/changelog"
 
   build:
+    if: github.repository == 'jesdga95/basalt'
     needs: changelog
     strategy:
       fail-fast: false
@@ -151,6 +152,7 @@ jobs:
           retention-days: 7
 
   upload:
+    if: github.repository == 'jesdga95/basalt'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20

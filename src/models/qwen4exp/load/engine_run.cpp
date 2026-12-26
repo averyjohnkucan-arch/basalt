@@ -69,6 +69,16 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 basalt::log::info("basalt generate", "draft vocabulary: %llu tokens from %s",
                                   (unsigned long long) (srcs.mtp_draft_vocab.size() / 4), o.draft_vocab.c_str());
             }
+            // Let a single-card serving host sleep at stream barriers while keeping CUDA's other device flags.
+            if (a3b_pack && o.serve && o.gpus.mode == basalt::program::GpuMode::One && chosen_cards.size() == 1) {
+                unsigned flags = 0;
+                if (cudaGetDeviceFlags(&flags) != cudaSuccess ||
+                    cudaSetDeviceFlags((flags & ~cudaDeviceScheduleMask) | cudaDeviceScheduleBlockingSync) != cudaSuccess ||
+                    cudaGetDeviceFlags(&flags) != cudaSuccess ||
+                    (flags & cudaDeviceScheduleMask) != cudaDeviceScheduleBlockingSync)
+                    return fatal_start_error("could not enable CUDA blocking synchronization");
+                basalt::log::info("basalt serve", "Qwen4 A3B CUDA blocking synchronization enabled");
+            }
             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
                 o.expert_cache = 0;
                 o.no_pool = true;
