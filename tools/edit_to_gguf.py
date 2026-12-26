@@ -7,6 +7,7 @@ EDIT is one of the published forms, and PACK the model it is for:
   .npz          Q [n_embd, k] with scales [n_layers, 2] (attention, shared expert)
   .npz          Q [n_embd, k] with blocks, kinds ("mix" or "ffn") and scales, one entry each
   .safetensors  B.<layer> [n_embd, k] and s.<layer> [k], for all that writes the residual in the layer
+  .safetensors  basis.layer<L> [n_embd, k] with strength.layer<L>.attn.wo_b and/or strength.layer<L>.ffn.shared_experts.w2
 
 The edit is a step on a projection's output, y - s Q (Q^T y): no weight is read or changed.
 """
@@ -59,10 +60,34 @@ def edits(path: pathlib.Path):
     """(layer, "mix" or "ffn", Q [n_embd, k], strengths [k]) of the file's entries."""
     if path.suffix == ".safetensors":
         t = safetensors(path)
-        for name in sorted(t):
-            if name.startswith("B."):
-                for kind in ("mix", "ffn"):
-                    yield int(name[2:]), kind, t[name], t["s." + name[2:]]
+        has_legacy = any(name.startswith("B.") for name in t)
+        has_basis = any(name.startswith("basis.layer") or name.startswith("strength.layer") for name in t)
+        if has_legacy:
+            for name in sorted(t):
+                if name.startswith("B."):
+                    for kind in ("mix", "ffn"):
+                        yield int(name[2:]), kind, t[name], t["s." + name[2:]]
+            return
+        if has_basis:
+            suffix_to_kind = {".attn.wo_b": "mix", ".ffn.shared_experts.w2": "ffn"}
+            for name in sorted(t):
+                if not name.startswith("strength.layer"):
+                    continue
+                m = re.fullmatch(r"strength\.layer(\d+)(\..+)", name)
+                if not m or m.group(2) not in suffix_to_kind:
+                    raise SystemExit(f"{path}: unsupported strength tensor {name}")
+                layer = int(m.group(1))
+                bkey = f"basis.layer{layer}"
+                if bkey not in t:
+                    raise SystemExit(f"{path}: {name} has no matching {bkey}")
+                q = t[bkey]
+                if q.ndim != 2:
+                    raise SystemExit(f"{path}: {bkey} must be 2D, got shape {q.shape}")
+                raw_s = t[name].reshape(-1)
+                if raw_s.size not in (1, q.shape[1]):
+                    raise SystemExit(f"{path}: {name} has {raw_s.size} strengths for rank {q.shape[1]}")
+                s = np.broadcast_to(raw_s, (q.shape[1],))
+                yield layer, suffix_to_kind[m.group(2)], q, s
         return
     with np.load(path, allow_pickle=False) as z:
         q, scales = z["Q"], z["scales"]
