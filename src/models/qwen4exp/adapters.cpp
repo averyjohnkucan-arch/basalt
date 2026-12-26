@@ -53,6 +53,8 @@ Places adapter_places(const core::ModelGeometry& g) {
             put(Proj::ExpertDown, (int) g.n_ff, N, {whole(b + "ffn_down_exps.weight")}, {whole(h + "mlp.experts.down_proj")});
             p.list[(size_t) adapter_place(l, Proj::ExpertDown)].experts = (int) g.n_expert;
         }
+        if (g.has_ple && l == g.ple_layer)
+            put(Proj::PleValue, N, N, {whole(b + "ple_value.weight")}, {whole(h + "ple.value_proj")});
         put(Proj::Stream, N, N, {}, {});
         p.list[(size_t) adapter_place(l, Proj::Stream)].kind = Place::Kind::Residual;
     }

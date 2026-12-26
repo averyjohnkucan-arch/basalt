@@ -82,7 +82,7 @@ uint64_t ple_block_scratch_bytes() {
 }
 
 void ple_block(const float* emb, const float* hidden, const float* hist_rows, const PleWeights& w,
-               PleOut& out, void* scratch, void* stream) {
+               PleOut& out, void* scratch, void* stream, const float* value_override) {
     const bool native_key = w.key_native_data != nullptr && w.key_bf16 == nullptr;
     if (native_key && (!emb || !hidden || !hist_rows || !out.result || !scratch || !stream ||
                        !w.key_native_q8_1 ||
@@ -109,6 +109,8 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
         {out.normalized, (size_t) hc_dim, "normalized"}, {out.conv, (size_t) hc_dim, "conv"},
         {out.result, (size_t) hc_dim, "result"}
     };
+    if (overlap(value_override, (size_t) n_embd * sizeof(float), scratch, (size_t) ple_block_scratch_bytes()))
+        throw std::invalid_argument("ple_block: value_override overlaps scratch");
     for (const auto& item : exports) {
         if (overlap(item.pointer, item.count * sizeof(float), scratch, (size_t) ple_block_scratch_bytes()))
             throw std::invalid_argument(std::string("ple_block: output ") + item.name + " overlaps scratch");
@@ -121,6 +123,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
             throw std::invalid_argument("ple_block: native key buffers require four-byte alignment");
         const struct Region { const void* pointer; size_t bytes; } regions[] = {
             {scratch, (size_t) ple_block_scratch_bytes()}, {emb, (size_t) n_embd * 4},
+            {value_override, (size_t) n_embd * 4},
             {hidden, (size_t) hc_dim * 4}, {hist_rows, (size_t) NG_HIST * hc_dim * 4},
             {w.key_native_data, weight_bytes}, {w.value_bf16, (size_t) n_embd * n_embd * 2},
             {w.norm_key, (size_t) hc_dim * 4}, {w.norm_query, (size_t) hc_dim * 4},
@@ -155,20 +158,24 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
         quantize_q8_0(emb, d_act, n_embd, st);
         s2_gemv_q8(d_act, w.key_codes, w.key_scales, d_key, n_embd, hc_dim, 8, st);
     }
-    bf16_gemv_fp32_mmvf(emb, w.value_bf16, d_value, n_embd, n_embd, stream);
+    const float* value_src = value_override;
+    if (value_src == nullptr) {
+        bf16_gemv_fp32_mmvf(emb, w.value_bf16, d_value, n_embd, n_embd, stream);
+        value_src = d_value;
+    }
 
     // The key norm has a distinct destination; temporary query storage is reused for the normalized gated values
     // after the gate consumes it.
     NativePlePostopsBuffers buffers{d_query,d_norm,d_gate,d_gated,d_norm,d_conv,out.result};
-    native_ple_postops(d_key,hidden,d_value,hist_rows,w,buffers,stream);
+    native_ple_postops(d_key,hidden,value_src,hist_rows,w,buffers,stream);
     const float* normalized_key = d_query;
 
     // ---- the intermediates the oracle comparison needs.  `key` is the NORMALISED key, because the source's
     //      `cb(key, ...)` capture is after `gnorm`; `value` is the projection before the gate.  Each stage the
     //      oracle records is reproduced here so a mismatch can be attributed instead of guessed at.
     if (out.key) ck(cudaMemcpyAsync(out.key, normalized_key, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "key");
-    if (out.value)
-        ck(cudaMemcpyAsync(out.value, d_value, n_embd * sizeof(float), cudaMemcpyDeviceToDevice, st), "value");
+    if (out.value && out.value != value_src)
+        ck(cudaMemcpyAsync(out.value, value_src, n_embd * sizeof(float), cudaMemcpyDeviceToDevice, st), "value");
     if (out.gate) ck(cudaMemcpyAsync(out.gate, d_gate, hc * sizeof(float), cudaMemcpyDeviceToDevice, st), "gate");
     if (out.gated)
         ck(cudaMemcpyAsync(out.gated, d_gated, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "gated");

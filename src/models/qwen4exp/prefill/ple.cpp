@@ -1,6 +1,7 @@
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
+#include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/ple.hpp"
 #include "basalt/models/qwen4exp/kernels/tp_allreduce.hpp"
@@ -200,6 +201,7 @@ bool Prefill::Run::Chunk::ple_rows() {
                 to_bf16(emb, e16, nb * N, m.cs);
             }
             m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
+            adapt_ple_value(emb, val, nb);
             try {
                 basalt::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gate, (int) nb, m.cs);
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
@@ -207,13 +209,20 @@ bool Prefill::Run::Chunk::ple_rows() {
         owner.stats_.ms_ple += ms_since(tp);
     } else {
         const auto tp = Clock::now();
+        const bool adapt_val = adapted(1, basalt::models::qwen4exp::Proj::PleValue);
+        float* val_buf = adapt_val ? reinterpret_cast<float*>(m.region) : nullptr;
         for (int64_t t = 0; t < T; ++t) {
+            const float* emb = m.ple_emb + t * N;
+            if (adapt_val) {
+                basalt::kernels::bf16_gemv_fp32_mmvf(emb, ss.ple.w.value_bf16, val_buf, (int) N, (int) N, m.cs);
+                adapt_ple_value(emb, val_buf, 1);
+            }
             basalt::kernels::PleOut po;
             po.normalized = m.ple_norm;
             po.result = m.R + t * D;
             try {
-                basalt::kernels::ple_block(m.ple_emb + t * N, m.R + t * D, ss.ple.hist, ss.ple.w, po,
-                                           ss.ple.scratch, m.cs);
+                basalt::kernels::ple_block(emb, m.R + t * D, ss.ple.hist, ss.ple.w, po,
+                                           ss.ple.scratch, m.cs, val_buf);
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
             basalt::kernels::ple_history_advance(ss.ple.hist, m.ple_norm, m.cs);
         }

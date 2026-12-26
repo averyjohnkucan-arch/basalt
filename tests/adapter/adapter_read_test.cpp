@@ -517,7 +517,15 @@ int main() {
     bad("a target without a place", {{"blk.1.hc_attn_up.weight.lora_a", {H, R}, ah}, {"blk.1.hc_attn_up.weight.lora_b", {R, V}, bh}}, "blk.1.hc_attn_up.weight is not supported");
     bad("another width", {{"output.weight.lora_a", {Q, R}, bq}, lb}, "made for another model (16 wide, this model's is 24)");
     bad("ranks that differ", {la, {"output.weight.lora_b", {1, V}, random(1, V)}}, "do not fit each other");
-    bad("rank 300", {{"output.weight.lora_a", {H, 300}, random(300, H)}, {"output.weight.lora_b", {300, V}, random(300, V)}}, "rank 300, at most 256");
+    bad("rank 520", {{"output.weight.lora_a", {H, 520}, random(520, H)}, {"output.weight.lora_b", {520, V}, random(520, V)}}, "rank 520, at most 512");
+    {
+        const fs::path p = dir() / "rank304.gguf";
+        write(p, gguf({{"output.weight.lora_a", {H, 304}, random(304, H)}, {"output.weight.lora_b", {304, V}, random(304, V)}},
+                      {{"general.architecture", "toy"}, {"general.type", "adapter"}, {"adapter.type", "lora"}}, 1.0));
+        ad::Adapter a;
+        check(ad::read(files(p.string()), places, 16 << 20, a, err) && a.at.size() == 1 && a.at[0].rank == 304,
+              "rank 304 adapter reads cleanly");
+    }
     bad("a tensor that is no factor", {la, lb, {"output.bias", {V}, random(1, V)}}, "output.bias is not supported");
     bad("a name with control characters", {{"a\nb\x1b.lora_a", {H, R}, ah}, {"a\nb\x1b.lora_b", {R, V}, bh}}, "a?b? is not supported");
     {

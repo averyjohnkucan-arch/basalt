@@ -57,7 +57,10 @@ int main(int argc, char** argv) {
     for (int64_t l = 0; l < g.n_layers; ++l)
         for (int k = 0; k < (int) Proj::Stream; ++k) {
             const basalt::adapter::Place& q = p.list[(size_t) adapter_place(l, (Proj) k)];
-            const bool attn = basalt::core::is_qsa_layer(g, l), has = (k > (int) Proj::Out && (k != (int) Proj::ExpertDown || !g.dense())) || (k <= (int) Proj::Out && (k <= (int) Proj::O) == attn);
+            const bool attn = basalt::core::is_qsa_layer(g, l);
+            const bool has = k == (int) Proj::PleValue ? (g.has_ple && l == g.ple_layer)
+                             : (k > (int) Proj::Out && (k != (int) Proj::ExpertDown || !g.dense())) ||
+                               (k <= (int) Proj::Out && (k <= (int) Proj::O) == attn);
             sets = sets && q.gguf.empty() == !has && q.peft.empty() == !has;
             if (has) layers = layers && q.layer == l && q.in > 0 && q.out > 0 && q.gguf[0].name.rfind("blk." + std::to_string(l) + ".", 0) == 0;
         }
@@ -69,6 +72,13 @@ int main(int argc, char** argv) {
           "the head, the embedding and the streams after a layer");
     check(sets, "attention and DeltaNet layers have their own projections");
     check(layers, "a place's layer, sizes and name are its index's");
+    {
+        basalt::core::ModelGeometry no_ple = g;
+        no_ple.has_ple = false;
+        const basalt::adapter::Places np = adapter_places(no_ple);
+        const basalt::adapter::Place& pv = np.list[(size_t) adapter_place(no_ple.ple_layer, Proj::PleValue)];
+        check(pv.gguf.empty() && pv.peft.empty(), "models without PLE expose no PleValue adapter place");
+    }
     int64_t gdn = 0;
     while (basalt::core::is_qsa_layer(g, gdn)) ++gdn;
     const basalt::adapter::Blocks& z = p.list[(size_t) adapter_place(gdn, Proj::Z)].peft[0].out;

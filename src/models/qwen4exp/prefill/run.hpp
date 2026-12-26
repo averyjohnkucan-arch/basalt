@@ -105,6 +105,7 @@ struct Prefill::Run::Chunk {
     bool adapted(int64_t l, basalt::models::qwen4exp::Proj at) const;
     void adapt_streams(int64_t l);                   // the residual streams after layer l, in FP32
     void adapt_embedding(int64_t t, int64_t rows);   // the token rows emb [t, t + rows) of tok_dev, before they are broadcast
+    void adapt_ple_value(const float* x, float* y, int64_t rows);   // layer 1's PLE value projection, FP32 -> FP32
     /// What the adapter adds to the outputs of `n` experts whose rows [bounds[i], bounds[i + 1]) (device; null: one expert's, from row 0) the down product
     /// took from h, whose first row is h_start, and wrote to `down`; `rows`: about how many in all. down_scale[i]: a scale folded
     /// into h (device), null: none.

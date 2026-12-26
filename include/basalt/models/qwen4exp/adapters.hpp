@@ -7,9 +7,9 @@
 namespace basalt::models::qwen4exp {
 
 /// A layer's projections. Attention layers have the first four, DeltaNet layers the next five, every layer the next three.
-/// ExpertDown is the routed experts' (none in a dense model). Stream: the residual streams after the layer, a control vector's.
+/// ExpertDown is the routed experts' (none in a dense model). PleValue is layer 1's PLE value projection. Stream: the residual streams after the layer, a control vector's.
 /// Q holds each head's query and gate.
-enum class Proj : int { Q, K, V, O, Qkv, Z, Alpha, Beta, Out, Gate, Up, Down, ExpertDown, Stream, kCount };
+enum class Proj : int { Q, K, V, O, Qkv, Z, Alpha, Beta, Out, Gate, Up, Down, ExpertDown, PleValue, Stream, kCount };
 
 inline int adapter_place(int64_t layer, Proj p) { return (int) layer * (int) Proj::kCount + (int) p; }
 
