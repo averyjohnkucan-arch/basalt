@@ -6,12 +6,12 @@
 #include <utility>
 #include <vector>
 
+#include "basalt/adapter/adapter.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/model/flag_defaults.hpp"
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/model/route_flags.hpp"
-#include "basalt/model/control_vectors.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/program/gpu_select.hpp"
 
@@ -41,7 +41,6 @@ struct CommonOptions {
     float temperature = (float) model::flag_default::temperature;
     /// The files the source tensors are read from: the model file, which serves them as a GGUF.
     std::vector<std::string> native_shards;
-    std::string raw_projector;   ///< Published mmproj GGUF beside a direct-GGUF trunk.
     int pool_workers = model::flag_default::pool_workers;   ///< >0 = the user's worker count; otherwise the start-up pick
     /// The pool's core layout; the start-up pick unless given
     basalt::kernels::cpu::PoolAffinity pool_affinity = basalt::kernels::cpu::PoolAffinity::Auto;
@@ -60,19 +59,19 @@ struct CommonOptions {
         return peer < peer_reserves_mib.size() ? peer_reserves_mib[peer] : peer_reserve_mib;
     }
     bool no_prompt_skip = false;  ///< --no-prompt-skip: every prompt row through every layer
+    std::vector<basalt::adapter::Named> adapters;   ///< --adapter, by name: taken by the models that have places for them
     std::string kv;               ///< --kv: the KV storage, as each model names it (empty: the model's default)
     /// --rope-scaling, --rope-scale, --yarn-* ...: taken by the models that extend their context (basalt/model/rope_flags.hpp)
     basalt::model::RopeFlags rope;
     /// --route-tail-skip, --route-prior: taken by the mixture-of-experts models (basalt/model/route_flags.hpp)
-    basalt::model::ControlVectorOptions control_vector;
-    std::string external_engram_gguf;  ///< external Engram table for a split pack
     basalt::model::RouteFlags route;
-    /// --kv-resident N: K/V streaming, N cells of each attention layer in VRAM and the rest in page-locked RAM (0: all in
-    /// VRAM), for the models that take it
-    int64_t kv_resident = model::flag_default::kv_resident;
+    /// --kv-resident N|host: K/V streaming (N cells in VRAM, rest in page-locked RAM; 0: all in VRAM) or host NUMA VMM
+    /// backing for the models that take it
+    int64_t kv_resident = 0;
     /// --ple-io direct|ram: how the n-gram table is read (direct = unbuffered SSD reads, ram = memory-mapped in RAM),
     /// for the models with an n-gram table
     std::string ple_io = model::flag_default::ple_io;
+    int64_t engram_cache_rows = model::flag_default::ple_row_cache;
     bool ple_io_given = false;        ///< Explicit --ple-io suppresses automatic selection.
     int diag_rows = model::flag_default::diag_rows;
     /// --diag-gpu-cut N: diagnostic, a two-card split's second card from layer N on, whatever the shares give (0: off)
@@ -81,6 +80,9 @@ struct CommonOptions {
     /// or the --expert-profile-save file a start places from; empty means none.  A profile decides residency by routing
     /// frequency instead of by first use.
     std::string expert_profile;
+    /// Where to save learned expert placement between requests and at server shutdown.
+    std::string expert_profile_save;
+    double expert_profile_save_min = model::flag_default::expert_profile_save_every;
     /// --vram-reserve-mib: the VRAM the main card leaves free, read once --vram-reserve-mib is given; unset, each model
     /// takes its own default (models/vram_reserve.hpp).
     int vram_reserve_mib = model::flag_default::vram_reserve_mib;
@@ -98,10 +100,6 @@ struct CommonOptions {
     /// --more-samplers on|off: --serve takes a request's tfs, typ, top_a, xtc, dyna and sm keys.  Off (the default)
     /// a request that sets one of them to more than off is refused, naming the flag.
     bool more_samplers = false;
-    bool qwen_vision_resident = false;
-    int qwen_kv_gpu_percent = 100;
-    bool qwen_gpu_index = false;
-    bool preallocate_kv = false;  ///< Back a single full context on CUDA at startup.
     int64_t kv_floor = 0;              ///< --kv-pool: 0 (on) the KV pool grows and shrinks with its conversations; N tokens (or core::kKvFloorFull) of it are held from start and never trimmed
     /// --serve runs up to this many sequences at once, one token each per batch window (0 = off).  A request
     /// sent as `BGEN <slot> <max_new> ...` reads its prompt and its first token through the usual path, then
@@ -155,6 +153,9 @@ struct CommonOptions {
     int drafter_device = model::flag_default::diag_drafter_gpu;   ///< --diag-drafter-gpu N: the CUDA device it runs on (-1: the main card)
     bool diag_teacher = false;         ///< --diag-teacher: --spec-oracle's tokens go on whatever the picks
     bool diag_tier_frozen = false;     ///< --diag-tier-frozen: the VRAM tier keeps what it holds
+    bool kv_host_vmm = false;          ///< --kv-resident host|auto: back elastic KV cells with NVIDIA host NUMA VMM instead of VRAM
+    bool kv_host_vmm_auto = false;     ///< --kv-resident auto: keep as many global KV layers in VRAM as fit, spill overflow to host VMM
+    bool mmap_experts = false;         ///< --mmap-experts: keep VRAM homes pinned, back off-card experts via mmap
     bool diag_sleep_refuse = false;    ///< --diag-sleep-refuse: a SLEEP is refused after the peer tiers sleep
     std::string diag_dump;                 ///< --diag-dump DIR: a model's per-layer tensors, off by default
     /// --diag-tier-ram / --diag-tier-vram: fixed expert-tier sizes
@@ -185,6 +186,10 @@ struct CommonOptions {
     /// again).  One is the GDN recurrence of the 36 layers, the QSA indexer tails and the PLE history (~118 MB of host
     /// RAM); the KV cache itself is positional and stays where it is.
     int prompt_cache = model::flag_default::prompt_cache;
+    /// --serve: also checkpoint a long prompt part at multiples of N tokens, its deepest ones (0 = turn boundaries only)
+    int64_t prompt_cache_every = model::flag_default::prompt_cache_every;
+    /// --serve: keep an earlier boundary for edits near the end of a long text read.
+    bool late_edit_checkpoint = false;
     /// --serve: the page-locked RAM, in MiB, the checkpoints of every chain share (the solo session's and every batch
     /// slot's).  Held from the start; when the chains hold more than it fits, the least recently used checkpoint leaves.
     int64_t checkpoint_pool_mib = model::flag_default::checkpoint_pool_mib;
@@ -240,7 +245,6 @@ struct CommonOptions {
     /// 64 tokens (single-token templates, `reply_role_token < 0`), the checkpoint goes in front of that turn instead.
     /// -1 = off (the checkpoint at the last turn opener).
     int64_t tail_role_token = model::flag_default::tail_role_token;
-    bool cvec_decode_only = false;
     /// A flag on in this start that changes the model's output: the flag as typed and the warning line that says how.
     struct LossyFlag {
         std::string flag, effect;

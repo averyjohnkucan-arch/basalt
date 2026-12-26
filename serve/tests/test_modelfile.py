@@ -154,8 +154,6 @@ class Peer(Tmp):
         path = self.build()
         args = modelfile.model_config(modelfile.ModelSpec(path, engine_words=tuple(["--spec", "0", "--mtp-max-t", "4", "--peer-exclusive"])), str(self.engine_bin))["args"]
         self.assertEqual(args, ["--model", path, "--spec", "0", "--mtp-max-t", "4", "--peer-exclusive"])
-        args = modelfile.model_config(modelfile.ModelSpec(path, engine_words=tuple(["--control-vector-layer-range", "4", "44"])), str(self.engine_bin))["args"]
-        self.assertEqual(args, ["--model", path, "--control-vector-layer-range", "4", "44"])
 
     def test_plain_pack_gives_only_the_model(self):
         path = self.build()
@@ -330,43 +328,6 @@ class Cli(Tmp):
             e = self.run_main(*base, "--vision", "8")   # only a card that is not there fails at startup
         self.assertEqual(getattr(e, "code", None), 2)
         self.assertIn("vision: GPU 8 is not found by nvidia-smi", err.getvalue())
-
-
-class Qwen4Shards(Tmp):
-    def test_qwen4_gguf_tokenizer_and_vision(self):
-        first = self.dir / "part-00001-of-00002.gguf"
-        first.touch()
-        second = self.dir / "part-00002-of-00002.gguf"
-        second.touch()
-        projector = self.dir / "projector.gguf"
-        projector.touch()
-        meta = {"general.architecture": "qwen4exp", "qwen4exp.embedding_length": 2048,
-                "tokenizer.ggml.tokens": ["a", "b"], "tokenizer.ggml.token_type": [1, 1],
-                "tokenizer.ggml.pre": "qwen4", "tokenizer.chat_template": "template"}
-        spec = modelfile.ModelSpec(str(first), vision="dynamic", engine_words=("--mmproj", str(projector)))
-        with mock.patch("gguf_reader.GGUFFile") as reader:
-            reader.return_value.metadata = meta
-            cfg = modelfile.model_config(spec, self.engine_bin)
-            self.assertEqual(cfg["chat_protocol"], "qwen4")
-            self.assertEqual(json.loads(cfg["tokenizer"]["vocab.json"]), {"a": 0, "b": 1})
-            self.assertEqual(cfg["args"].count("--mmproj"), 1)
-            self.assertEqual(cfg["vision"]["mode"], "dynamic")
-            self.assertEqual(cfg["log"], modelfile.model_config(spec, self.engine_bin)["log"])
-            second.write_bytes(b"new embeddings")
-            changed = modelfile.model_config(spec, self.engine_bin)
-            self.assertNotEqual(cfg["log"], changed["log"])
-            projector.write_bytes(b"new projector")
-            self.assertNotEqual(changed["log"], modelfile.model_config(spec, self.engine_bin)["log"])
-            second.unlink()
-            with self.assertRaises(FileNotFoundError):
-                modelfile.model_config(spec, self.engine_bin)
-            second.touch()
-            projector.unlink()
-            with self.assertRaisesRegex(ValueError, "mmproj"):
-                modelfile.model_config(spec, self.engine_bin)
-            meta["qwen4exp.embedding_length"] = 2560
-            with self.assertRaisesRegex(ValueError, "Qwen4"):
-                modelfile.model_config(spec, self.engine_bin)
 
 
 if __name__ == "__main__":

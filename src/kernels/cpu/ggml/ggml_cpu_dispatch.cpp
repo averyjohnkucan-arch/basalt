@@ -13,9 +13,7 @@ const ggml_type_traits_cpu* ggml_get_type_traits_cpu(ggml_type type) {
     } else {
         static const bool avx512 = cpu::cpu_avx512_ok();
         static const bool avx2 = cpu::cpu_avx2_ok();
-        static const bool vnni8 = cpu::cpu_avxvnni_int8_ok();
         if (avx512) return ggml_get_type_traits_cpu_avx512(type);
-        if (vnni8 && type == GGML_TYPE_Q8_0) return ggml_get_type_traits_cpu_avxvnniint8(type);
         if (avx2) return ggml_get_type_traits_cpu_avx2(type);
         return nullptr;
     }

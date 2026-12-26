@@ -21,29 +21,7 @@ static Json entry(const std::string& text) {
     return j;
 }
 
-static void external_index() {
-    const std::string header = R"({"k":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},)"
-                               R"("v":{"dtype":"BF16","shape":[2],"data_offsets":[4,8]}})";
-    std::string file(8, 0);
-    file[0] = 120;
-    file += header;
-    file.resize(128, ' ');
-    file.resize(136);
-    auto accepts = [&](const std::string& text) {
-        std::string err;
-        return dflash2_external_index(reinterpret_cast<const uint8_t*>(file.data()), file.size(), entry(text), err);
-    };
-    check(accepts(R"({"k":{"shape":[2],"offset":128,"bytes":4},"v":{"shape":[2],"offset":132,"bytes":4}})"),
-          "external offsets include the header");
-    check(!accepts(R"({"v":{"shape":[2],"offset":128,"bytes":4}})"), "a same-sized reordered tensor is refused");
-    check(!accepts(R"({"k":{"shape":[1,2],"offset":128,"bytes":4}})"), "a reshaped external tensor is refused");
-    check(!accepts(R"({"k":{"shape":[2],"offset":128,"bytes":4,"type":"Q8_0"}})"), "a different storage type is refused");
-    file.resize(7);
-    check(!accepts("{}"), "a truncated safetensors header is refused");
-}
-
 int main() {
-    external_index();
     const uint64_t sec = 1 << 20;
     uint64_t off = 7;
     Json ok = entry("{\"offset\": 4096, \"bytes\": 8192}");

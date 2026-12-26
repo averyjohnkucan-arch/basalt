@@ -108,7 +108,6 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     const WeightRef* wo = wt.find("output.weight");
     if (!wo) { err = "mtp: output.weight is missing"; return false; }
     n_vocab_ = wo->ne1;
-    if (external_qwen_vocab_ && n_vocab_ != 248320) { err = "mtp: Qwen4 vocabulary size mismatch"; return false; }
     if (head == nullptr || !head->loaded()) { err = "mtp: the draft layer needs the native head"; return false; }
     if (head_logits_ == nullptr &&
         cudaMalloc((void**) &head_logits_, (size_t) max_t_ * (size_t) n_vocab_ * sizeof(float)) != cudaSuccess) {
@@ -143,15 +142,16 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                           (double) sb / 1048576.0);
     }
     // a list given on its own (--draft-vocab) is scored as given or refused
-    if (explicit_draft_vocab_ && ((q4 && q4_mode() == 2) || screened)) {
+    if (draft_vocab_.held && ((q4 && q4_mode() == 2) || screened)) {
         err = "mtp: --draft-vocab: this draft head scores the whole vocabulary";
         return false;
     }
     // the draft head's token subset, when the model file carries one
     if (dhead_ == nullptr && !rows_mapped_ && !(q4 && q4_mode() == 2) && !screened) {
-        if (!draft_ids_.empty()) {
-            const int64_t n_raw = (int64_t) draft_ids_.size();
-            const int32_t* ids = draft_ids_.data();
+        std::vector<uint8_t> raw;
+        if (read_file(draft_vocab_, raw) && raw.size() >= 4 && raw.size() % 4 == 0) {
+            const int64_t n_raw = (int64_t) (raw.size() / 4);
+            const int32_t* ids = (const int32_t*) raw.data();
             for (int64_t i = 0; i < n_raw; ++i)
                 if (ids[i] < 0 || ids[i] >= n_vocab_) {
                     err = "mtp: the draft vocabulary holds a token id outside the vocabulary";

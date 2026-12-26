@@ -13,7 +13,7 @@
 #     worse opt-out.  `cpu_require_expert_support()` therefore refuses at startup on a CPU without the
 #     features, and the fallback exists for tests.
 # speculation components that need no GPU.
-add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/controller.cpp src/spec/draft_policy.cpp src/spec/draft_vocab.cpp)
+add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/fields.cpp src/spec/controller.cpp src/spec/draft_policy.cpp src/spec/draft_vocab.cpp)
 target_include_directories(spec PUBLIC include)
 target_link_libraries(spec PUBLIC platform)
 if(BUILD_TESTING)
@@ -87,8 +87,7 @@ target_compile_options(ggml_quants PRIVATE $<$<C_COMPILER_ID:GNU,Clang>:-ffp-con
 # ggml_cpu_dispatch.cpp picks one at run time (cpu_avx512_ok / cpu_avx2_ok).
 set(_ggml_dots_avx2_flags ${_isa_avx2_flags})
 set(_ggml_dots_avx512_flags ${_isa_avx512_flags})
-set(_ggml_dots_avxvnniint8_flags ${_isa_avxvnniint8_flags})
-foreach(_isa avx2 avx512 avxvnniint8)
+foreach(_isa avx2 avx512)
   add_library(ggml_dots_${_isa} OBJECT src/kernels/cpu/ggml/ggml_cpu_dots.c)
   target_include_directories(ggml_dots_${_isa} PRIVATE include src/kernels/cpu/ggml)
   target_compile_options(ggml_dots_${_isa} PRIVATE ${_ggml_dots_${_isa}_flags})
@@ -98,7 +97,6 @@ foreach(_isa avx2 avx512 avxvnniint8)
                              ggml_mxfp8_q8_0_rows=ggml_mxfp8_q8_0_rows_${_isa})
   set_target_properties(ggml_dots_${_isa} PROPERTIES C_STANDARD 11 C_EXTENSIONS ON POSITION_INDEPENDENT_CODE ON)
 endforeach()
-target_compile_definitions(ggml_dots_avxvnniint8 PRIVATE __AVXVNNIINT8__=1)
 # part of kernels_cpu (the pool calls these and they call its CPU probe: one library, so GNU ld's
 # one-pass static linking has no cycle to resolve)
 target_sources(kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels/cpu/iq_avx512.cpp
@@ -117,8 +115,7 @@ target_sources(kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels
                                          src/kernels/cpu/exl3_avx2_vnni.cpp src/kernels/cpu/exl3_avx512.cpp
                                          src/kernels/cpu/stq_pair_cpu.cpp src/kernels/cpu/stq_pair_avx2.cpp
                                          src/kernels/cpu/stq_pair_avx2_vnni.cpp src/kernels/cpu/stq_pair_avx512.cpp
-                                         $<TARGET_OBJECTS:ggml_dots_avx2> $<TARGET_OBJECTS:ggml_dots_avx512>
-                                         $<TARGET_OBJECTS:ggml_dots_avxvnniint8>)
+                                         $<TARGET_OBJECTS:ggml_dots_avx2> $<TARGET_OBJECTS:ggml_dots_avx512>)
 # the i-quant rows also use BMI2 (pdep/pext for the sign masks; cpu_avx512_ok requires it). MSVC compiles the
 # intrinsics without a switch.
 if(MSVC)
@@ -191,9 +188,9 @@ if(MSVC)
 endif()
 target_link_libraries(mmq PUBLIC ggml_quants core ${_gpu_runtime_target})
 # multi-GPU: a second card's share of a prompt chunk's routed experts, on the MMQ products
-add_library(peer_share STATIC src/prefill/peer_share.cpp)
+add_library(peer_share STATIC src/prefill/peer_share.cpp src/prefill/peer_share_bufs.cpp)
 target_include_directories(peer_share PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
-target_link_libraries(peer_share PUBLIC mmq kernels ${_gpu_runtime_target})
+target_link_libraries(peer_share PUBLIC mmq kernels core ${_gpu_runtime_target})
 if(BASALT_MODEL_QWEN4EXP)
 target_link_libraries(model_qwen4exp_prefill PUBLIC mmq peer_share prefill_i8 prefill_q8)
 # the FP4 block-scaled tensor-core products (need the a-variant of the architecture)

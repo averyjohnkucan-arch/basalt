@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace basalt::core {
@@ -37,7 +38,6 @@ struct SessionState {
 
     QsaState* qsa_states = nullptr;      ///< one per QSA layer
     void* qsa_state_arena = nullptr;
-    void* mapped_qsa_host = nullptr;  ///< Optional pinned backing for whole secondary QSA states.
     basalt::kernels::KvDiskBacking* kv_disk = nullptr;   ///< shared disk backing for all QSA layers (--kv-disk)
     /// Elastic arenas of state that grows with the sequence but is not a QSA layer of this session (the MTP draft
     /// layer's K/V): `session_kv_*` below map and give back theirs with the layers'.  Not owned.
@@ -90,6 +90,7 @@ struct SessionState {
     /// `session_capture`/`session_loop`/`session_token` need no new parameter to reach it.  A `PleRun` whose
     /// `ready()` is false is skipped, which is the behaviour without the PLE.
     PleRun ple;
+    int adapter = -1;               ///< the adapter its solo windows run with (an index into the bank), -1: the base model
 };
 
 /// Bytes for a whole session at `max_cells` of context.  Every layer's state is sized at once, because the token path
@@ -100,11 +101,13 @@ struct SessionState {
 /// default full range is the whole-model carve.  Pure arithmetic - safe to call for a candidate range before anything
 /// is allocated, which is how the layer-split search prices a placement.
 uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo = 0,
-                       int64_t layer_hi = -1, int64_t host_qsa = 0, bool gpu_index = false);
+                       int64_t layer_hi = -1);
+/// The same with the elastic KV on (`elastic_kv`) or off, whatever is set now.
+uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo, int64_t layer_hi,
+                       bool elastic_kv);
 /// Carves `base` (DEVICE memory) into `s`.  Returns the bytes used.  Same range convention as `session_bytes`.
 uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
-                      int64_t layer_lo = 0, int64_t layer_hi = -1, int64_t host_qsa = 0, bool gpu_index = false);
-QsaHostParts qsa_index_host_parts(int64_t ordinal, int64_t host_qsa);
+                      int64_t layer_lo = 0, int64_t layer_hi = -1);
 /// A batch slot's session: only the state a sequence keeps (the GDN recurrences, the QSA layers' indexer tails and K/V
 /// pools, the PLE history), carved over `base` (`slot_state_bytes` long, device memory).  The scratch a window runs on is
 /// the verifier's, and the rope table is `rope_from`'s (the stage's own session).  A layer range as `session_init`.
@@ -115,8 +118,9 @@ uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t lay
 uint64_t session_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1);
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo = 0, int64_t layer_hi = -1);
-/// A slot whose state was given back and backed again (zeroed): its PLE window as a new session's.
-void slot_state_remap(SessionState& s);
+/// A slot whose state was given back and backed again (zeroed): its streaming maps (mode 1) and PLE window as a new
+/// session's. Returns false with `err` on a CUDA synchronization error.
+bool slot_state_remap(SessionState& s, std::string& err);
 /// Zeroes what a slot's session keeps, as `session_zero` does for a whole one.
 void slot_state_zero(SessionState& s, const ModelGeometry& g, void* stream);
 /// Before the memory `session_init` carved is freed: forgets what points into it from outside the session (the rope
@@ -136,10 +140,26 @@ uint64_t session_kv_floor_bytes(const ModelGeometry& g, int64_t max_cells, int64
                                 int64_t cells);
 /// The VRAM backing the session's elastic KV now (0 when it is not elastic).
 uint64_t session_kv_mapped_bytes(const SessionState& s);
+/// Unique physical VRAM bytes backed by `s` not yet counted in `seen` (deduplicates shared COW prefix granules).
+uint64_t session_kv_unique_mapped_bytes(const SessionState& s, std::unordered_set<unsigned long long>& seen);
+uint64_t session_kv_shared_bytes(const SessionState& s);
+int64_t session_kv_shared_cells(const SessionState& s);
+/// False once any elastic KV arena in `s` has uncertain backing.
+bool session_kv_usable(const SessionState& s);
+bool session_kv_has_read_only(const SessionState& s);
+bool session_kv_needs_privatize(const SessionState& s, int64_t cells);
+/// Shares immutable complete physical prefix granules of `src` strictly below `prefix_cells` read-only into `dst`.
+uint64_t session_kv_share_prefix(SessionState& dst, SessionState& src, int64_t prefix_cells, std::string& err);
+/// Ensures all backed elastic KV granules overlapping `[cells, max_cells)` are privately writable (copy-on-write).
+bool session_kv_privatize_from(SessionState& s, int64_t cells, std::string& err, uint64_t keep_free = 0);
+/// Physical bytes `session_kv_privatize_from(s, cells)` would allocate for still-shared granules.
+uint64_t session_kv_privatize_bytes(const SessionState& s, int64_t cells);
 bool session_kv_map(SessionState& s, int64_t cells, std::string& err);
 bool session_kv_unmap(SessionState& s, int64_t cells, std::string& err);
 /// The bytes `session_kv_unmap(s, cells)` would release, over the same arenas.
 uint64_t session_kv_unmap_bytes(const SessionState& s, int64_t cells);
+/// Physical device bytes `session_kv_unmap(s, cells)` would actually free (excludes COW-shared granules held elsewhere).
+uint64_t session_kv_reclaimable_bytes(const SessionState& s, int64_t cells);
 /// Zeroes every layer's state - the residual to `R_init`, everything else to zero, so a fresh sequence starts
 /// from the reference's own `zeros()`.
 void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream);
@@ -187,7 +207,6 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
 struct SessionGraphs {
     cudaGraphExec_t* execs = nullptr;   ///< one per layer, in layer order
     int64_t n = 0;
-    int64_t cap = 0;
     /// **THE SECOND GRAPH PER LAYER: `moe_finish` + `gr_write`, launched AFTER the host has run the pool.**
     ///
     /// Without it the loop has to hand layer `l`'s expert vectors to layer `l+1`, which multiplies them by
@@ -200,7 +219,6 @@ struct SessionGraphs {
     /// why the CPU term is answered by Phase 3's VRAM cache and not by this pipeline.
     cudaGraphExec_t* posts = nullptr;
     bool captured = false;
-    bool captured_cvec = false;
     /// THE DEVICE ADDRESS THE GRAPHS WERE CAPTURED WITH.  The host loop copies each layer's expert outputs
     /// here before launching the next layer, and a graph bakes the POINTER, so it has to be this one.
     float* parts_dev = nullptr;
@@ -430,7 +448,6 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
 struct TokenGraph {
     cudaGraphExec_t exec = nullptr;
     bool captured = false;
-    bool captured_cvec = false;
     int64_t n_layers = 0;
     const float* y_src = nullptr;    ///< the pinned host staging the graph's H2D copies read (baked in)
     size_t parts_bytes = 0;

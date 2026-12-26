@@ -223,6 +223,47 @@ int test_rows_type(const char* tag, KqRowsFn fn, ggml_type type, int rows, int c
     return failures;
 }
 
+// All-zero or all-one Q6_K codes give -32 and +31. Exercise both signs of the four-byte dot
+// and the signed scale, including the largest possible positive partial sum, 4 * 32 * 128.
+int test_q6_k_extremes(const char* tag, KqRowsFn fn) {
+    constexpr int cols = 256, rows = 4;
+    const size_t rb = ggml_row_size(GGML_TYPE_Q6_K, cols);
+    std::vector<uint8_t> w(rows * rb);
+    const uint16_t one_h = 0x3c00u;
+    for (int r = 0; r < rows; ++r) {
+        uint8_t* row = w.data() + r * rb;
+        std::memset(row, r & 1 ? 255 : 0, 192);
+        std::memset(row + 192, r & 2 ? 127 : 128, 16);
+        std::memcpy(row + 208, &one_h, sizeof(one_h));
+    }
+    std::vector<uint8_t> act[2];
+    const void* ap[2];
+    float out[2][rows] = {};
+    float* op[] = {out[0], out[1]};
+    for (int t = 0; t < 2; ++t) {
+        const int a = t ? 127 : -128;
+        const float one = 1.f;
+        act[t].resize(ggml_row_size(GGML_TYPE_Q8_K, cols));
+        ap[t] = act[t].data();
+        std::memcpy(act[t].data(), &one, sizeof(one));
+        std::memset(act[t].data() + 4, a, cols);
+        const int16_t sum = (int16_t) (16 * a);
+        for (int j = 0; j < 16; ++j) std::memcpy(act[t].data() + 4 + cols + 2 * j, &sum, sizeof(sum));
+    }
+    for (int nt : {1, 2}) {
+        fn(GGML_TYPE_Q6_K, w.data(), rb, cols, ap, nt, op, 0, rows);
+        for (int t = 0; t < nt; ++t)
+            for (int r = 0; r < rows; ++r) {
+                const float want = (float) (cols * (r & 1 ? 31 : -32) * (r & 2 ? 127 : -128) * (t ? 127 : -128));
+                if (out[t][r] != want) {
+                    std::printf("FAIL q6_K[%s] nt=%d row=%d got %g expected %g\n", tag, nt, r, out[t][r], want);
+                    return 1;
+                }
+            }
+    }
+    return 0;
+}
+
 // Extreme int8 saturation boundary check: Q8_0 with -128 weights and -128/+127 activations.
 // Note: when BOTH operands are -128, AVX2 vpsignb(-128, -128) wraps to -128 (producing -16384), whereas
 // AVX-VNNI-INT8 vpdpbssd computes exact signed (-128)*(-128) = +16384. For quantized activations in [-127, 127],
@@ -278,9 +319,10 @@ int test_q8_0_extremes(const char* tag, KqRowsFn fn, bool exact_i8 = false) {
             std::printf("FAIL q8_0[%s] extreme int8 boundary mismatch (%s)\n", tag, label);
             return 1;
         }
+        std::printf("  q8_0   [%-9s] extremes (%s): PASS\n", tag, label);
         return 0;
     };
-    if (!exact_i8) return run_case(cpu_avxvnni_int8_ok() ? patterns_act : patterns, false, "ggml");
+    if (!exact_i8) return run_case(patterns, false, "ggml");
     return run_case(patterns_act, false, "act[-127..127]") + run_case(patterns, true, "exact-128x-128");
 }
 
@@ -353,6 +395,18 @@ int test_native_dispatch(ggml_type gu_type, ggml_type up_type, ggml_type d_type,
     std::memcpy(blob.data(), wg.data(), wg.size());
     std::memcpy(blob.data() + f.up_off, wu.data(), wu.size());
     std::memcpy(blob.data() + f.down_off, wd.data(), wd.size());
+    const bool has_nvfp4 = gu_type == GGML_TYPE_NVFP4 || up_type == GGML_TYPE_NVFP4 || d_type == GGML_TYPE_NVFP4;
+    if (has_nvfp4 && f.tail < 12) {
+        std::printf("FAIL native_fmt %s/%s/%s expected NVFP4 scale tail >= 12, got %zu\n", ggml_type_name(gu_type),
+                    ggml_type_name(up_type), ggml_type_name(d_type), f.tail);
+        return 1;
+    }
+    const float sg = 2.25f, su = 0.75f, sd = 1.75f;
+    if (f.tail >= 12) {
+        std::memcpy(blob.data() + f.bytes - f.tail, &sg, 4);
+        std::memcpy(blob.data() + f.bytes - f.tail + 4, &su, 4);
+        std::memcpy(blob.data() + f.bytes - f.tail + 8, &sd, 4);
+    }
 
     const auto* tg = ggml_get_type_traits_cpu(gu_type);
     const auto* tu = ggml_get_type_traits_cpu(up_type);
@@ -374,14 +428,27 @@ int test_native_dispatch(ggml_type gu_type, ggml_type up_type, ggml_type d_type,
             float g = 0.f, u = 0.f;
             tg->vec_dot(n_embd, &g, 0, blob.data() + (size_t) r * f.gu_row, 0, ap[t], 0, 1);
             tu->vec_dot(n_embd, &u, 0, blob.data() + f.up_off + (size_t) r * f.up_row, 0, ap[t], 0, 1);
+            if (gu_type == GGML_TYPE_NVFP4) g *= sg;
+            if (up_type == GGML_TYPE_NVFP4) u *= su;
             ref_ff[(size_t) t * n_ff + r] = swiglu(glu, g, u);
         }
         for (int r = 0; r < n_embd; ++r) {
-            td->vec_dot(n_ff, &ref_out[(size_t) t * n_embd + r], 0, blob.data() + f.down_off + (size_t) r * f.d_row, 0,
-                        hp[t], 0, 1);
+            float d = 0.f;
+            td->vec_dot(n_ff, &d, 0, blob.data() + f.down_off + (size_t) r * f.d_row, 0, hp[t], 0, 1);
+            if (d_type == GGML_TYPE_NVFP4) d *= sd;
+            ref_out[(size_t) t * n_embd + r] = d;
         }
     }
 
+    const auto match_vec = [](const float* got, const float* ref, int n, bool exact) -> bool {
+        if (exact) return std::memcmp(got, ref, (size_t) n * sizeof(float)) == 0;
+        for (int i = 0; i < n; ++i) {
+            if (!std::isfinite(got[i]) || std::fabs(got[i] - ref[i]) > 1e-4f * (1.f + std::fabs(ref[i]))) return false;
+        }
+        return true;
+    };
+    const bool gu_exact = gu_type != GGML_TYPE_NVFP4 && up_type != GGML_TYPE_NVFP4;
+    const bool d_exact = d_type != GGML_TYPE_NVFP4;
     int failures = 0;
     for (int nt : {1, 2, 3, 4, 5, 6, 7, 8}) {
         std::vector<float> got_ff((size_t) nt * n_ff), got_out((size_t) nt * n_embd);
@@ -394,12 +461,12 @@ int test_native_dispatch(ggml_type gu_type, ggml_type up_type, ggml_type d_type,
         native_gu_rows(f, blob.data(), ap, nt, ffp, 0, n_ff);
         native_down_rows(f, blob.data(), hp, nt, outp, 0, n_embd);
         for (int t = 0; t < nt; ++t) {
-            if (std::memcmp(ffp[t], ref_ff.data() + (size_t) t * n_ff, (size_t) n_ff * sizeof(float)) != 0) {
+            if (!match_vec(ffp[t], ref_ff.data() + (size_t) t * n_ff, n_ff, gu_exact)) {
                 std::printf("FAIL native_gu_rows %s/%s nt=%d t=%d\n", ggml_type_name(gu_type), ggml_type_name(up_type),
                             nt, t);
                 ++failures;
             }
-            if (std::memcmp(outp[t], ref_out.data() + (size_t) t * n_embd, (size_t) n_embd * sizeof(float)) != 0) {
+            if (!match_vec(outp[t], ref_out.data() + (size_t) t * n_embd, n_embd, d_exact)) {
                 std::printf("FAIL native_down_rows %s nt=%d t=%d\n", ggml_type_name(d_type), nt, t);
                 ++failures;
             }
@@ -475,7 +542,7 @@ void run_bench() {
                 std::printf("%-8s %4d %10.1f %10.1f %10.2f %7.2fx\n", ggml_type_name(type), nt, g_us[2], b_us[2], gbs,
                             g_us[2] / b_us[2]);
             }
-            if (cpu_avxvnni_int8_ok() && (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q5_0)) {
+            if (cpu_avxvnni_int8_ok() && (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q5_0 || type == GGML_TYPE_Q6_K)) {
                 std::vector<double> vi8_us;
                 for (int trial = 0; trial < 5; ++trial) {
                     auto t0 = std::chrono::steady_clock::now();
@@ -506,6 +573,12 @@ int main(int argc, char** argv) {
     const bool vnni8 = cpu_avxvnni_int8_ok();
     std::printf("kq_cpu_rows_test: %s, AVX-VNNI %s, AVX-VNNI-INT8 %s\n", cpu_name().c_str(),
                 vnni ? "yes" : "no", vnni8 ? "yes" : "no");
+    std::printf("  direct functions: kq256_rows_base, kq256_gu_rows_base%s%s\n",
+                vnni ? ", kq256_rows_vnni, kq256_gu_rows_vnni" : "",
+                vnni8 ? ", kq256_rows_vnni_int8 (Q8_0/Q5_0/Q6_K), kq256_gu_rows_vnni_int8 (Q8_0/Q5_0/Q6_K)" : "");
+    std::printf("  dispatched kq256_rows/kq256_gu_rows: Q8_0/Q5_0/multi-token Q6_K -> %s, remaining K-quants -> %s\n",
+                vnni8 ? "vnni_int8" : (vnni ? "vnni" : "base"),
+                vnni ? "vnni" : "base");
 
     int failures = 0;
     const ggml_type types[] = {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
@@ -521,24 +594,32 @@ int main(int argc, char** argv) {
             failures += test_rows_type("vnni", kq256_rows_vnni, t, 37, 256, 10 + (uint32_t) t);
             failures += test_rows_type("vnni", kq256_rows_vnni, t, 29, 2304, 50 + (uint32_t) t);
         }
-        if (vnni8 && (t == GGML_TYPE_Q8_0 || t == GGML_TYPE_Q5_0)) {
+        if (vnni8 && (t == GGML_TYPE_Q8_0 || t == GGML_TYPE_Q5_0 || t == GGML_TYPE_Q6_K)) {
             failures += test_rows_type("vnni_int8", kq256_rows_vnni_int8, t, 37, 256, 10 + (uint32_t) t);
             failures += test_rows_type("vnni_int8", kq256_rows_vnni_int8, t, 29, 2304, 50 + (uint32_t) t);
+        }
+        if (vnni8 && (t == GGML_TYPE_Q8_0 || t == GGML_TYPE_Q5_0)) {
             failures += test_rows_type("vnni_int8", kq256_rows_vnni_int8, t, 17, 64, 60 + (uint32_t) t);
             failures += test_rows_type("vnni_int8", kq256_rows_vnni_int8, t, 19, 640, 65 + (uint32_t) t);
         }
         failures += test_rows_type("disp", kq256_rows, t, 29, 2304, 70 + (uint32_t) t);
     }
 
+    failures += test_q6_k_extremes("base", kq256_rows_base);
+    if (vnni) failures += test_q6_k_extremes("vnni", kq256_rows_vnni);
+    if (vnni8) failures += test_q6_k_extremes("vnni_int8", kq256_rows_vnni_int8);
+    failures += test_q6_k_extremes("disp", kq256_rows);
+
     failures += test_q8_0_extremes("base", kq256_rows_base);
     if (vnni) failures += test_q8_0_extremes("vnni", kq256_rows_vnni);
     if (vnni8) failures += test_q8_0_extremes("vnni_int8", kq256_rows_vnni_int8, true);
+    failures += test_q8_0_extremes("disp", kq256_rows, vnni8);
 
     // Plain kq256_gu_rows check on all 8 uniform formats across base, vnni, vnni_int8, and dispatched paths
     for (ggml_type t : types) {
         failures += test_kq256_gu("base", kq256_gu_rows_base, t, 25, 512, 300 + (uint32_t) t);
         if (vnni) failures += test_kq256_gu("vnni", kq256_gu_rows_vnni, t, 25, 512, 300 + (uint32_t) t);
-        if (vnni8 && (t == GGML_TYPE_Q8_0 || t == GGML_TYPE_Q5_0))
+        if (vnni8 && (t == GGML_TYPE_Q8_0 || t == GGML_TYPE_Q5_0 || t == GGML_TYPE_Q6_K))
             failures += test_kq256_gu("vnni_int8", kq256_gu_rows_vnni_int8, t, 25, 512, 300 + (uint32_t) t);
         failures += test_kq256_gu("disp", kq256_gu_rows, t, 25, 512, 350 + (uint32_t) t);
     }
@@ -557,6 +638,8 @@ int main(int argc, char** argv) {
         failures += test_native_dispatch(GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, 512, 256, glus[gi], 430 + (uint32_t) gi);
         failures += test_native_dispatch(GGML_TYPE_Q5_0, GGML_TYPE_Q5_0, GGML_TYPE_Q5_0, 512, 256, glus[gi], 440 + (uint32_t) gi);
         failures += test_native_dispatch(GGML_TYPE_Q5_1, GGML_TYPE_Q5_1, GGML_TYPE_Q5_1, 512, 256, glus[gi], 450 + (uint32_t) gi);
+        failures += test_native_dispatch(GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, GGML_TYPE_Q8_0, 512, 256, glus[gi], 460 + (uint32_t) gi);
+        failures += test_native_dispatch(GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_NVFP4, 512, 256, glus[gi], 470 + (uint32_t) gi);
     }
 
     std::printf("kq_cpu_rows_test: %d failures\n", failures);

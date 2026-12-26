@@ -588,23 +588,12 @@ def find_last_user_index(messages: List[Dict[str, Any]]) -> int:
     return last_user_index
 
 
-def _can_emit_tail_effort(messages: List[Dict[str, Any]], thinking_mode: str, tail_effort: bool) -> bool:
-    if not tail_effort or thinking_mode != "thinking" or not messages:
-        return False
-    last = messages[-1]
-    if last.get("task") is not None:
-        return False
-    role = last.get("role")
-    return role == "user" or (role == "system" and len(messages) > 1)
-
-
 def render_message(
     index: int,
     messages: List[Dict[str, Any]],
     thinking_mode: str,
     drop_thinking: bool = True,
     reasoning_effort: Union[str, int, None] = None,
-    tail_effort: bool = False,
     *,
     last_user_idx: Optional[int] = None,
 ) -> str:
@@ -633,9 +622,8 @@ def render_message(
     if tool_calls:
         tool_calls = tool_calls_from_openai_format(tool_calls)
 
-    # Reasoning effort prefix (thinking mode, index 0 only; moved to tail when tail_effort=True and tail can emit)
-    effective_tail_effort = _can_emit_tail_effort(messages, thinking_mode, tail_effort)
-    reasoning_effort_prompt = "" if effective_tail_effort else render_reasoning_effort(index, thinking_mode, reasoning_effort)
+    # Reasoning effort prefix (thinking mode, index 0 only)
+    reasoning_effort_prompt = render_reasoning_effort(index, thinking_mode, reasoning_effort)
     # System token leads the conversation when there is a reasoning effort prompt
     # or the first message is a system message.
     prompt = SYSTEM_SP_TOKEN if index == 0 and (reasoning_effort_prompt or role == "system") else ""
@@ -755,10 +743,6 @@ def render_message(
     elif role == "user" or (role == "system" and index > 0):
         # Normal generation: append Assistant + thinking token
         # (mid-conversation system messages also trigger the assistant header)
-        if effective_tail_effort and index == len(messages) - 1 and thinking_mode == "thinking":
-            tail_prompt = render_reasoning_effort(0, thinking_mode, reasoning_effort)
-            if tail_prompt:
-                prompt += SYSTEM_SP_TOKEN + tail_prompt.rstrip("\n")
         prompt += ASSISTANT_SP_TOKEN
         if not drop_thinking and thinking_mode == "thinking":
             prompt += thinking_start_token
@@ -802,14 +786,8 @@ def _encode_messages_text(
     drop_thinking: bool = True,
     add_default_bos_token: bool = True,
     reasoning_effort: Union[str, int, None] = None,
-    tail_effort: bool = False,
 ) -> str:
-    """Encode preprocessed (text-only) messages into the V4.1 prompt format.
-
-    Note: when ``tail_effort=True`` falls back to head effort (e.g. final reminder,
-    task, or assistant continuation), incremental ``context=`` callers must rebuild
-    the prefix if changing ``reasoning_effort``.
-    """
+    """Encode preprocessed (text-only) messages into the V4.1 prompt format."""
     context = context if context else []
 
     full_messages = context + messages
@@ -832,8 +810,6 @@ def _encode_messages_text(
         num_to_render = len(messages)
         context_len = len(context)
         last_user_idx = -1  # No reasoning is being dropped.
-
-    effective_tail_effort = _can_emit_tail_effort(full_messages, thinking_mode, tail_effort)
     for idx in range(num_to_render):
         prompt += render_message(
             idx + context_len,
@@ -841,7 +817,6 @@ def _encode_messages_text(
             thinking_mode=thinking_mode,
             drop_thinking=effective_drop_thinking,
             reasoning_effort=reasoning_effort,
-            tail_effort=effective_tail_effort,
             last_user_idx=last_user_idx,
         )
 
@@ -856,7 +831,6 @@ def encode_messages(
     add_default_bos_token: bool = True,
     reasoning_effort: Union[str, int, None] = None,
     return_multi_modal_data: bool = False,
-    tail_effort: bool = False,
 ) -> Any:
     """Encode text or multimodal messages into the DeepSeek-V4.1 prompt format.
 
@@ -881,7 +855,6 @@ def encode_messages(
         drop_thinking=drop_thinking,
         add_default_bos_token=add_default_bos_token,
         reasoning_effort=reasoning_effort,
-        tail_effort=tail_effort,
     )
     if return_multi_modal_data:
         return prompt, {"images": images}

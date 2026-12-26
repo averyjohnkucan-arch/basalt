@@ -1,11 +1,8 @@
 // src/models/deepseek41/model.cpp - loads a DeepSeek-V4.1 pack onto the GPU.
 #include "basalt/models/vram_reserve.hpp"
-#include <cstdlib>
-#include <string_view>
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/models/deepseek41/kernels.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/tier_policy.hpp"
@@ -14,7 +11,6 @@
 #include "basalt/log.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "models/deepseek41/model.hpp"
-#include "models/deepseek41/engram_external.hpp"
 #include "models/deepseek41/layer_ops.hpp"
 
 #include "basalt/artifact/dequant.hpp"
@@ -30,6 +26,7 @@
 #include "models/deepseek41/context_policy.hpp"
 #include "models/deepseek41/dspark.hpp"
 #include "models/deepseek41/dspark_kernels.hpp"
+#include "models/deepseek41/prefill_ffn.hpp"
 #include "models/deepseek41/session.hpp"
 #include "models/deepseek41/stq_peer_prefill.hpp"
 #include "models/deepseek41/vhead_policy.hpp"
@@ -40,7 +37,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <string_view>
 #include <cstring>
 
 namespace basalt::models::deepseek41 {
@@ -131,7 +127,7 @@ DsModel::~DsModel() {
     if (experts_fd_ >= 0) platform::close_fd(experts_fd_);
 }
 
-bool DsModel::load(core::LoadPlan& plan, bool ple_ram, const std::string& external_engram, std::string& err) {
+bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
     // dense tensors to the device; the token embedding and the Engram table stay in the file
     uint64_t total = 0;
     const int dense_file = plan.file_fd(embd_fd_);
@@ -169,30 +165,24 @@ bool DsModel::load(core::LoadPlan& plan, bool ple_ram, const std::string& extern
     basalt::log::info("basalt deepseek41", "%zu dense tensors, %.2f GiB on the GPU", dev_.size(),
                  (double) total / (1024.0 * 1024.0 * 1024.0));
 
-    if (!external_engram.empty() && !pack_.engram.present) {
-        err = "--deepseek-engram-gguf: model has no Engram table";
-        return false;
-    }
     if (pack_.engram.present) {
         engram_ = std::make_unique<ngram::PleReader>();
         const EngramInfo& e = pack_.engram;
-        const std::string& table = external_engram.empty() ? e.path : external_engram;
-        uint64_t offset = e.file_offset;
-        if (!external_engram.empty()) {
-            if (!external_engram_offset(table, e.rows, e.row_bytes, e.row_values, e.type, e.layers,
-                                        e.hash.offsets, e.hash.primes, e.hash.n_cols(), offset, err))
-                return false;
-            basalt::log::info("basalt deepseek41", "external Engram: %s, %llu rows of %u bytes", table.c_str(),
-                              (unsigned long long) e.rows, e.row_bytes);
-        }
         // under --ple-io ram its RAM is taken and held here, before the context and the tier are sized, and its bytes
         // are a part of the start's one pass
         if (ple_ram) {
-            if (!engram_ram_.open(table, offset, e.rows * (uint64_t) e.row_bytes, core::RamTable::kNgramPart, plan, err) ||
+            if (!engram_ram_.open(e.path, e.file_offset, e.rows * (uint64_t) e.row_bytes, core::RamTable::kNgramPart, plan, err) ||
                 !engram_->open_ram(engram_ram_.data(), e.rows, err, e.row_bytes))
                 return false;
-        } else if (!engram_->open(table, offset, e.rows, 256, 1 << 20, err, e.row_bytes)) {
-            return false;
+        } else {
+            const auto cache_rows = (uint32_t) tiers_.ple_row_cache;
+            bool known = false;
+            const uint64_t budget = platform::ram_budget(&known, /*pinned=*/false);
+            if (known && ngram::PleReader::cache_index_bytes(cache_rows) > budget) {
+                err = "not enough RAM for --ple-row-cache";
+                return false;
+            }
+            if (!engram_->open(e.path, e.file_offset, e.rows, 256, cache_rows, err, e.row_bytes)) return false;
         }
     }
     return true;
@@ -294,6 +284,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     s.pool_affinity_given = tiers_.pool_affinity_given;
     // the profile ranks the 40 layers; a split card's tier holds a slice of them and takes its slice of the ranking
     s.expert_profile = tiers_.expert_profile;
+    s.learn_profile = !tiers_.expert_profile_save.empty();
     if (cards() > 1) {
         s.profile_layers = g.n_layers;
         s.profile_layer_lo = lo;
@@ -322,8 +313,10 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     s.ring_pieces = prefillp::kRingPieces;
     // The single-card STQ reader stages individual blobs in banks, not whole layers of MMQ groups.
     if (cards() == 1 && s.gpus.mode == program::GpuMode::One && s.share_stride &&
-        core::current_device_integrated() && std::all_of(pack_.experts.begin(), pack_.experts.end(), layer_is_exl3))
+        core::current_device_integrated() && std::all_of(pack_.experts.begin(), pack_.experts.end(), layer_is_exl3)) {
         s.ring_pieces = prefillp::file_pieces(s.share_stride, platform::DirectFile::alignment());
+        s.keep_direct = true;
+    }
     s.share_max_tokens = prefillp::kMaxChunk;
     // EXL3/STQ packs skip MMQ PeerShare and instead run parallel STQ peer prefill when a peer card has headroom.
     bool has_stq_layer = false;
@@ -406,7 +399,7 @@ prefillp::Dims DsModel::prompt_dims() const {
         // double-buffered FP16 gate/up [2*n_ff, n_embd] + down [n_embd, n_ff] + 32 MiB cuBLAS room
         d.stq_dq_bytes = 2ull * (3ull * (uint64_t) g.n_embd * (uint64_t) g.n_ff_exp * 2ull) + (32ull << 20);
     }
-    d.attn_fixed_bytes = attn_batch_fixed_bytes(cache_format_);
+    d.attn_fixed_bytes = attn_batch_fixed_bytes(cache_format_, g.adapter_rank);
     d.attn_token_bytes = attn_batch_token_bytes();
     return d;
 }
@@ -724,9 +717,15 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     if (req.paths.empty()) return {model::Status::Error, "deepseek41: no model path"};
     if (!req.ple_io.empty() && req.ple_io != "direct" && req.ple_io != "ram")
         return {model::Status::Error, "deepseek41: --ple-io " + req.ple_io + ": direct or ram"};
+    if (req.ple_row_cache < 0 || req.ple_row_cache > UINT32_MAX)
+        return {model::Status::Error, "deepseek41: --ple-row-cache must fit an unsigned 32-bit row count"};
     std::string err;
     if (!open_pack(req.paths.front(), pack_, err)) return {model::Status::Error, "deepseek41: " + err};
     path_ = req.paths.front();
+    if (!req.adapters.empty()) {   // read before any weight moves
+        if (!bank_.read(places(), req.adapters, err)) return {model::Status::Error, core::refuse_settings("--adapter: " + err)};
+        pack_.geo.adapter_rank = std::max(1, bank_.max_rank());
+    }
     cudaGetDevice(&device_);
     const Geometry& g = pack_.geo;
     desc_.arch = "deepseek41";
@@ -776,10 +775,6 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     embd_fd_ = platform::open_fd_utf8(pack_.gguf_path);
     experts_fd_ = platform::open_fd_utf8(pack_.experts_range.path);
     if (embd_fd_ < 0 || experts_fd_ < 0) return {model::Status::Error, "deepseek41: cannot open " + (embd_fd_ < 0 ? pack_.gguf_path : pack_.experts_range.path)};
-    if (!req.control_vector.files.empty() &&
-        !model::load_control_vectors(req.control_vector, geo().n_layers, geo().n_embd, kHcMult,
-                                     "dsv41", /*strict=*/true, control_vector_, err))
-        return {model::Status::Error, "deepseek41: " + err};
     CacheFormat fmt = CacheFormat::Fp8;
     if (!req.kv.empty() && !ctxp::cache_format(req.kv, fmt)) return {model::Status::Error, "deepseek41: --kv " + req.kv + ": fp8 or fp16"};
     set_cache_format(fmt);
@@ -804,7 +799,11 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     const bool split_ok = split_open(req.gpus, err);
     req_ = nullptr;   // the request is the caller's: only the hooks above read it, through this pointer
     if (!split_ok) return {model::Status::Error, "deepseek41: " + err};
-    if (!load(reads, req.ple_io == "ram", req.external_engram_gguf, err)) return {model::Status::Error, "deepseek41: " + err};
+    if (!load(reads, req.ple_io == "ram", err)) return {model::Status::Error, "deepseek41: " + err};
+    for (int c = 0; adapters() != nullptr && c < cards(); ++c) {
+        core::OnDevice here(card_device(c));
+        if (!bank_.upload(err) || !bank_.holds(0, g.n_layers, true, err)) return {model::Status::Error, "deepseek41: " + err};
+    }
     if (!resolve_context(req.max_context, err)) return {model::Status::Error, err};
     // the first session (the drafter takes its memory with it), then the KV pool and the expert tier, sized from what it
     // leaves, opened by the first session; what those share queues its reads in the start's plan. The slots beside it are
@@ -867,16 +866,6 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
         const uint64_t took = (uint64_t) (sessions.size() - 1) * slot_buffer_bytes(c);
         p.set_budget(p.budget() > took ? p.budget() - took : 0);
     }
-    // Limit the shared backing after charging slot buffers. Leave unused pages available to experts.
-    if (r.ok() && cards() == 1 && sessions.size() == 4) {
-        const char* cap = std::getenv("DSH_DEEPSEEK_KV_2G");
-        if (cap && std::string_view(cap) == "1") {
-            auto& pool = kv_pool_[0].pool;
-            pool.set_budget(std::min<uint64_t>(pool.budget(), uint64_t{2048} << 20));
-            basalt::log::info("basalt deepseek41", "shared KV budget across four slots: %llu MiB",
-                              (unsigned long long) (pool.budget() >> 20));
-        }
-    }
     if (r.ok() && sessions.size() > 1) check_floors();
     batch_.set_slots((int) sessions.size());
     planning_ = nullptr;
@@ -890,6 +879,8 @@ model::Result DsModel::attach(const model::LoadRequest&, std::vector<std::unique
         core::OnDevice here(card_device((int) c));
         if (!shared_tier_[c].tier->attach(err)) return {model::Status::Error, err};
     }
+    if (cards() == 1 && !shared_tier_.empty() && shared_tier_[0].tier)
+        warm_cpu_prefill_rates(*this, *shared_tier_[0].tier, card_device(0), tier_lo(0), tier_layers(0));
     // Allocate and pack the optional 2-bit Q6_K verify-head proxy strictly after expert-tier attachment so zero
     // expert slots are ever displaced and tight or partially GPU-resident cards pay 0 bytes.
     const DevTensor* head = tensor("output.weight");

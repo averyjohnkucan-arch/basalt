@@ -45,7 +45,7 @@ class DeepseekTemplate:
     source = "deepseek41 encoder (serve/models/deepseek41_encoding.py)"
 
     def render(self, messages, tools=None, add_generation_prompt=True, enable_thinking=True, reasoning_effort=None,
-               drop_thinking=True, dsh_neutral=False, **_):
+               drop_thinking=True, **_):
         msgs = [dict(m) for m in messages]
         if tools:
             wrapped = [{"type": "function", "function": t} for t in tools]
@@ -55,8 +55,7 @@ class DeepseekTemplate:
                 msgs.insert(0, {"role": "system", "content": "", "tools": wrapped})
         mode = "thinking" if enable_thinking is not False else "chat"
         effort = EFFORTS.get(reasoning_effort, reasoning_effort)
-        text = enc.encode_messages(msgs, thinking_mode=mode, reasoning_effort=effort, drop_thinking=drop_thinking,
-                                   tail_effort=bool(dsh_neutral))
+        text = enc.encode_messages(msgs, thinking_mode=mode, reasoning_effort=effort, drop_thinking=drop_thinking)
         if not add_generation_prompt and msgs and msgs[-1].get("role") in ("user", "tool", "system"):
             head = enc.ASSISTANT_SP_TOKEN
             cut = text.rfind(head)
@@ -83,7 +82,7 @@ class DeepseekParser:
         self.reasoned = False
         self.pending: list[str] | None = None
         self.buf = ""
-        self.tools_offered = bool(tools)
+        self.tools_offered = bool(tools)    # none offered: a call is text as written
         self.stream_tools = stream_tools
         self.sub = "between"            # inside a call block: between | invoke | value
         self.call: ToolCall | None = None
@@ -118,7 +117,7 @@ class DeepseekParser:
             out.append(Event("reasoning", buf))
             self.buf = ""
             return False
-        end, calls = buf.find(THINK_END), buf.find(CALLS_START)
+        end, calls = buf.find(THINK_END), buf.find(CALLS_START) if self.tools_offered else -1
         if end >= 0 and (calls < 0 or end < calls):
             if end:
                 out.append(Event("reasoning", buf[:end]))
@@ -153,7 +152,7 @@ class DeepseekParser:
           - anything else, including a space on one side only (`draft </think>answer`): a boundary.
         A second close that ends the reply after a space or quote waits for the next character."""
         buf = self.buf
-        end, calls = buf.find(THINK_END), buf.find(CALLS_START)
+        end, calls = buf.find(THINK_END), buf.find(CALLS_START) if self.tools_offered else -1
         if calls >= 0 and (end < 0 or calls < end):
             self.buf = "".join(self.pending) + buf
             self.pending = None
@@ -190,7 +189,7 @@ class DeepseekParser:
             out.append(Event("content", buf))
             self.buf = ""
             return False
-        calls = buf.find(CALLS_START)
+        calls = buf.find(CALLS_START) if self.tools_offered else -1
         if calls >= 0:
             text = buf[:calls].rstrip("\n")
             if text:
@@ -253,7 +252,7 @@ class DeepseekParser:
                 self.buf, self.state = s[len(CALLS_END):], "content"
                 return True
             # A parameter outside an invoke has no recipient. Never infer a tool from its arguments.
-            if self.tools_offered and s:
+            if s:
                 if s.startswith(PARAM_PREFIX):
                     self.sub = "orphan"
                     return True
@@ -363,9 +362,7 @@ class DeepseekParser:
 
 class DeepSeek41(Dialect):
     uses_template_source = False
-    late_system = True
     name = "deepseek41"
-    vector_effort = True
     # the encoder: DSML tools with several invokes per block, effort 1-100 or low/high/max, a system message,
     # and `drop_thinking` (off keeps earlier turns' thinking)
     caps = {"supports_tool_calls": True, "supports_parallel_tool_calls": True, "supports_reasoning_effort": True,

@@ -28,7 +28,6 @@ constexpr const char* kPrefix = "qwen4exp.";
 class Adapter final : public model::ModelAdapter {
 public:
     const char* arch() const override { return "qwen4exp"; }
-    bool accepts_raw_gguf() const override { return true; }
 
     std::string validate(const GgufFile& g) const override { return validate_meta(g); }
 
@@ -52,7 +51,7 @@ public:
         const bool split = gb != std::string::npos &&
                            (o.gpu_mode.compare(gb, ge - gb + 1, "split") == 0 ||
                             o.gpu_mode.compare(gb, ge - gb + 1, "tensor") == 0);   // (--gpu-mode, as given)
-        const bool elastic = !o.preallocate_kv && !split && o.kv_resident == 0 && !static_cast<const Options&>(o).vram_elastic &&
+        const bool elastic = !split && o.kv_resident == 0 && !static_cast<const Options&>(o).vram_elastic &&
                              o.max_context > core::kElasticKvBaseBatch;
         return elastic;
     }
@@ -100,13 +99,6 @@ public:
         core::ModelFile file;
         std::string err;
         if (o.model.empty() || !file.open(o.model, err)) return 0;
-        // A direct trunk carries neither section. The runtime resolves its external
-        // drafter before choosing the same default window as an embedded draft.
-        const auto& opt = static_cast<const Options&>(o);
-        if ((!opt.external_draft.empty() && !opt.external_draft_index.empty() &&
-             (opt.drafter.empty() || opt.drafter == "dflash2")) ||
-            (file.raw_gguf() && !opt.mtp_pack.empty() && opt.drafter == "mtp"))
-            return 8;
         core::ModelSources srcs;
         core::model_sources(file, srcs);
         return !srcs.dflash2.empty() || (!srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty()) ? 8 : 0;

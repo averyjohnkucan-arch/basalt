@@ -9,37 +9,18 @@ int SessionRuntime::init_before_input() {
         basalt::log::error("basalt serve", "the model has %zu sessions for %d slots", sessions_.size(), std::max(o.batch, 1));
         return 1;
     }
-    // Resolve once before selecting the disk identity, after the model has granted its actual slots.
-    const auto& vector = o.control_vector;
-    const bool single_gpu = o.gpus.mode == basalt::program::GpuMode::One && o.gpus.cards.size() <= 1;
-    const bool dedicated_asset = vector.files.size() == 1 &&
-                                 session().dedicated_decode_vector(model_.desc(), vector.files.front().first);
-    const bool dedicated = vector.files.size() == 1 &&
-                           ((o.cvec_decode_only && (vector.mode == 0 || vector.mode == 1)) ||
-                            (vector.mode == 1 && dedicated_asset));
-    private_direction = dedicated &&
-                        (o.batch <= 1 || o.batch == 2 || o.batch == 4) &&
-                        std::all_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s->independent_decode_vector(); });
-    // Legacy single-slot neutral prefill applies on single-GPU sessions that allow it.
-    const bool legacy_neutral = dedicated && o.batch <= 1 && single_gpu && session().allows_legacy_neutral_prefill();
-    neutral_prefix = private_direction || legacy_neutral;
-    if (o.cvec_decode_only && !neutral_prefix) {
-        basalt::log::error(
-            "basalt serve",
-            "--cvec-decode-only requires a single add/project control vector in a single-GPU configuration that supports neutral prefill");
-        return 2;
-    }
-    if (o.batch == 1 && neutral_prefix) o.batch = 0;
     // one policy for the solo windows and one for the batch windows, whose rounds cost differently; --reproducible
     // prices the windows by the prior shape alone, so the picks follow the drafts' outcomes
     const double off_card = session().off_card_expert_share();
     const int lookup = session().max_lookup_window();
     const bool timed = session().timed_windows() && !o.reproducible;
-    const bool stabilize = o.gpus.cards.size() == 1 && sessions_.size() == 1 && session().max_window() == 4 &&
+    const bool wide_solo = o.gpus.cards.size() == 1 && sessions_.size() == 1 && session().max_window() == 4 &&
                            lookup >= basalt::spec::DraftPolicy::kMaxT &&
                            session().measured_rounds() && session().copy_drafts();
-    policy.emplace(lookup, 0.03, timed, off_card, stabilize);
-    bpolicy.emplace(lookup, 0.03, timed, off_card, stabilize);
+    lookup_prompt_rows = wide_solo && !o.reproducible;
+    lookup_full_series = session().full_series_only();
+    policy.emplace(lookup, 0.03, timed, off_card, wide_solo);
+    bpolicy.emplace(lookup, 0.03, timed, off_card, wide_solo);
     if (lookup_on()) sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096, lookup_fill_cap());
     if (o.batch > 0) {
         bs.resize((size_t) o.batch);
@@ -56,27 +37,12 @@ int SessionRuntime::init_before_input() {
         const auto t0 = Clock::now();
         std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
         if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
-        bool inputs_identified = true;
-        if (model_file.raw_gguf()) {
-            // The first shard alone cannot identify a prompt embedding table in a later shard.
-            const auto sources = core::conversation_store_sources(o.native_shards, o.raw_projector);
-            inputs_identified = !sources.empty();
-            text += " direct-gguf" + sources;
-        }
-        if (!o.external_engram_gguf.empty()) {
-            const auto table = core::conversation_store_input(o.external_engram_gguf);
-            inputs_identified &= !table.empty();
-            text += " external-engram " + table;
-        }
-        if (neutral_prefix) basalt::log::info("basalt serve", "DSH decode vector: neutral prefill enabled");
         disk.set_row_cells(session().disk_row_cells());
-        if (!inputs_identified) {
-            basalt::log::warn("basalt serve", "conversation cache on disk off: could not identify an external input");
-        } else if (o.prompt_cache <= 0) {
+        if (o.prompt_cache <= 0) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: --prompt-cache 0");
         } else {
             std::string extra;
-            const bool extra_ok = neutral_prefix ? true : session().disk_identity_extra(extra);
+            const bool extra_ok = session().disk_identity_extra(extra);
             if (!extra_ok) {
                 basalt::log::warn("basalt serve", "conversation cache on disk off: an external input file cannot be identified");
             } else {
@@ -84,9 +50,7 @@ int SessionRuntime::init_before_input() {
                 const uint64_t identity = basalt::core::conversation_store_hash_file(
                     o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
                 std::string de;
-                if (identity == 0) {
-                    basalt::log::warn("basalt serve", "conversation cache on disk off: could not identify model file");
-                } else if (!disk.open(o.conversation_cache_dir, identity, (uint64_t) o.conversation_cache_disk_mib << 20, de)) {
+                if (!disk.open(o.conversation_cache_dir, identity, (uint64_t) o.conversation_cache_disk_mib << 20, de)) {
                     basalt::log::warn("basalt serve", "conversation cache on disk off: %s", de.c_str());
                 } else {
                     conversations->set_spill(true);
@@ -165,7 +129,7 @@ int SessionRuntime::init_after_input() {
     // whether the in-engine encoder reads video: FFmpeg found, for a model that reads the shared patches or its own
     if (o.vision_in_engine && (sessions_[0]->reads_patches() || sessions_[0]->reads_video())) std::printf("%s\n", basalt::vision::video_line().c_str());
     std::printf("INFO %s%s\n", (identity_words() + sessions_[0]->info_words()).c_str(),
-                sessions_[0]->prefill_yieldable() ? " prefill_yield_media=1 media_cache=1" : " media_cache=1");
+                sessions_[0]->prefill_yieldable() ? " prefill_yield_media=1 media_cache=1 media_references=1" : " media_cache=1 media_references=1");
     kv_ceiling_note();
     std::printf("READY %lld stop\n", (long long) o.max_context);
     std::fflush(stdout);
@@ -174,7 +138,6 @@ int SessionRuntime::init_after_input() {
 }
 
 void SessionRuntime::print_info() {
-    std::printf("INFO decode_cvec=%d neutral_prefill=%d\n", private_direction ? 1 : 0, neutral_prefix ? 1 : 0);
     // continuous: the slots are state slots over a KV pool; every request runs in a slot, a lone one too (its window is
     // the solo window), so no request moves between the solo session and a slot
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
@@ -187,6 +150,7 @@ void SessionRuntime::print_info() {
     std::printf("INFO logit_bias=%lld context=%lld spec=%d mtp_max=%d lookup=%d%s%s engine=" BASALT_VERSION "\n",
                 (long long) n_vocab, (long long) o.max_context, o.spec, o.mtp_max_t, lookup_on() ? o.suffix_draft : 0,
                 slots.c_str(), resident.c_str());
+    std::printf("INFO prefix_min=%lld%s\n", (long long) prefix_min(), o.batch > 0 ? " left=1" : "");
 }
 
 bool SessionRuntime::prompt_window_ready() {
@@ -198,6 +162,7 @@ bool SessionRuntime::prompt_window_ready() {
 /// A window during a prompt read, beside a chunk or between two (prompt_read_queue).
 bool SessionRuntime::read_window_ready() {
     if (halted() || !batch_on()) return false;
+    answer_left();
     std::lock_guard<std::mutex> lk(in_mu);
     return prompt_read_queue(in_lines, bs);
 }

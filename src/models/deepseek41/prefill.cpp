@@ -9,7 +9,6 @@
 #include "basalt/ggml/ggml.h"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/kernels/cvec.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
@@ -808,6 +807,7 @@ private:
                     dense_f32(*kvw, cd.rows_all + (size_t) t0 * in, cd.q8, cd.kv_dev + (size_t) t0 * 5 * n, in,
                                              (int) (5 * n), nc, st);
                 }
+                op_[card]->adapt_chunk(il, At::Engram, cd.rows_all, cd.kv_dev, T, st);
                 EngramArgs ea;
                 ea.n_embd = (int) n;
                 engram_apply(cd.kv_dev, (const float*) gw->ptr, nullptr, T, ea, cd.x, st);
@@ -821,7 +821,7 @@ private:
             const int r1 = yl > 0 && il >= yl ? cut : 0;
             const int Ta = T - r0, Tf = T - r1;
             if (cd.ffn && !cd.ffn->prime_files(il, Tf, err)) return fail(err);
-            if (layer_tap && !layer_tap(il, cd.x + (size_t) r0 * 4 * n, Ta, st)) return fail("DSpark: staging wait failed");
+            if (layer_tap) layer_tap(il, cd.x + (size_t) r0 * 4 * n, Ta, st);
             // attention sublayer
             hc_mixes_prompt(cd.x + (size_t) r0 * 4 * n, wf(il, "hc_attn_fn.weight"), wf(il, "hc_attn_scale.weight"),
                             wf(il, "hc_attn_base.weight"), Ta, hca, cd.hc_ws, cd.coef_a + (size_t) r0 * kHcCoef, st);
@@ -868,11 +868,8 @@ private:
                 dump_rows("ffn_moe_out", il, pos0 + r1, Tf, cd.moe, n, card);
                 dump_rows("ffn_shexp", il, pos0 + r1, Tf, cd.sh, n, card);
                 add(cd.moe, cd.sh, cd.sum, (int) (Tf * n), st);
-                float* out = cd.x + (size_t) r1 * kHcMult * n;
-                hc_post(cd.sum, cd.x2 + (size_t) r1 * kHcMult * n, coef_f + (size_t) r1 * kHcCoef, kHcCoef, Tf, (int) n, out, st);
-                if (direction_enabled[card] && kernels::cvec().covers(il)) {
-                    kernels::cvec_apply(out, il, Tf, kHcMult * n, nullptr, 0, nullptr, 0, false, st, direction_enabled[card]);
-                }
+                hc_post(cd.sum, cd.x2 + (size_t) r1 * 4 * n, coef_f + (size_t) r1 * kHcCoef, kHcCoef, Tf, (int) n, cd.x + (size_t) r1 * 4 * n, st);
+                op_[card]->adapt_chunk(il, At::Stream, cd.x + (size_t) r1 * 4 * n, cd.x + (size_t) r1 * 4 * n, Tf, st);
                 dump_rows("l_out", il, pos0 + r1, Tf, cd.x + (size_t) r1 * 4 * n, 4 * n, card);
                 pre_prev = coef_f;
             }

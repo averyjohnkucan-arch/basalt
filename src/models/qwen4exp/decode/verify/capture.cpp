@@ -47,9 +47,8 @@ void Verifier::pick_ple_dev() {
 bool Verifier::capture(int T, std::string& err) {
     const OnDevice on_device(device_);
     pick_ple_dev();
-    const int cv = cvec_slot();
-    cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[cv][T] : exec_[cv][T];
-    bool& stale_t = ar_off_ ? stale_nr_[cv][T] : stale_[cv][T];
+    cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
+    bool& stale_t = ar_off_ ? stale_nr_[T] : stale_[T];
     if (exec_t != nullptr && !stale_t) return true;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it

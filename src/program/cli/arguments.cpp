@@ -36,46 +36,6 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     switch (row.id) {
     case Flag::help: usage(); return 0;
     case Flag::model: o.model = text; break;
-    case Flag::control_vector: o.control_vector.files.push_back({text, 1.0f}); break;
-    case Flag::control_vector_scaled: {
-        // FILE:SCALE, comma-separated; the LAST colon splits
-        std::stringstream list(args.next(row.name));
-        std::string item;
-        while (std::getline(list, item, ',')) {
-            const size_t colon = item.rfind(':');
-            char* end = nullptr;
-            const float sc = colon == std::string::npos ? 0.0f : std::strtof(item.c_str() + colon + 1, &end);
-            if (colon == std::string::npos || colon == 0 || end == item.c_str() + colon + 1 || *end != '\0' || !std::isfinite(sc)) {
-                basalt::log::error("basalt", "--control-vector-scaled: expected FILE:SCALE, got '%s'", item.c_str());
-                return 2;
-            }
-            o.control_vector.files.push_back({item.substr(0, colon), sc});
-        }
-        break;
-    }
-    case Flag::control_vector_layer_range: {
-        int code = 0;
-        model::FlagValue first, last;
-        if (!model::read_number(row.name, args.next(row.name), model::FlagKind::Int, first, code)) return code;
-        if (!model::read_number(row.name, args.next(row.name), model::FlagKind::Int, last, code)) return code;
-        o.control_vector.first = (int) first.number;
-        o.control_vector.last = (int) last.number;
-        break;
-    }
-    case Flag::cvec_mode: o.control_vector.mode = text == "project" ? 0 : 1; break;   // add
-    case Flag::cvec_decode_only: o.cvec_decode_only = true; break;
-    case Flag::cvec_dir: {
-        const std::string d = args.next(row.name);
-        if (d == "per-layer") o.control_vector.single = -1;
-        else if (d.rfind("single:", 0) == 0) {
-            int code = 0;
-            model::FlagValue layer;
-            if (!model::read_number(row.name, d.c_str() + 7, model::FlagKind::Int, layer, code)) return code;
-            o.control_vector.single = (int) layer.number;
-        }
-        else { basalt::log::error("basalt", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); return 2; }
-        break;
-    }
     case Flag::tokens: {
         if (have_tokens) { basalt::log::error("basalt", "supply one token input only"); return 2; }
         std::string e;
@@ -94,6 +54,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::diag_tier_ram: o.diag_tier_ram = (int) v.number; break;
     case Flag::diag_tier_vram: o.diag_tier_vram = (int) v.number; break;
     case Flag::diag_tier_frozen: o.diag_tier_frozen = true; break;
+    case Flag::mmap_experts: o.mmap_experts = true; break;
     case Flag::diag_sleep_refuse: o.diag_sleep_refuse = true; break;
     case Flag::diag_serial_prompt: o.diag_serial_prompt = true; break;
     case Flag::diag_logits: o.diag_logits = text; break;
@@ -178,6 +139,11 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
                           : text == "ban-latin" ? CommonOptions::ScriptFilter::ban_latin
                                                 : CommonOptions::ScriptFilter::off;
         break;
+    case Flag::adapter: {
+        std::string why;
+        if (!basalt::adapter::parse(text, o.adapters, why)) { basalt::log::error("basalt", "--adapter %s: %s", text.c_str(), why.c_str()); return 2; }
+        break;
+    }
     case Flag::more_samplers: o.more_samplers = text == "on"; break;
     case Flag::kv_pool: {
         const std::string value = args.next(row.name);
@@ -249,6 +215,8 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::vision: o.vision = true; o.vision_in_engine = true; break;
     case Flag::vision_external: o.vision = true; break;
     case Flag::prompt_cache: o.prompt_cache = (int) v.number; break;
+    case Flag::prompt_cache_every: o.prompt_cache_every = v.number; break;
+    case Flag::late_edit_checkpoint: o.late_edit_checkpoint = true; break;
     case Flag::conversation_cache_dir: o.conversation_cache_dir = text; break;
     case Flag::conversation_cache_prefault_mib: o.conversation_cache_prefault_mib = v.number; break;
     case Flag::conversation_cache_mib: o.conversation_cache_mib = v.number; break;
@@ -309,6 +277,8 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
         break;
     }
     case Flag::expert_profile: o.expert_profile = text; break;
+    case Flag::expert_profile_save: o.expert_profile_save = text; break;
+    case Flag::expert_profile_save_every: o.expert_profile_save_min = v.real; break;
     case Flag::resident_budget_gib: {
         const char* raw = args.next(row.name);
         char* end = nullptr;
@@ -323,7 +293,27 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     }
     // the flags of several models that the common options hold: the table names the models that take each
     case Flag::kv: o.kv = text; break;
-    case Flag::kv_resident: o.kv_resident = v.number; break;
+    case Flag::kv_resident: {
+        const std::string val = args.next(row.name);
+        if (val == "host" || val == "auto") {
+            o.kv_resident = 0;
+            o.kv_host_vmm = true;
+            o.kv_host_vmm_auto = (val == "auto");
+            break;
+        }
+        int64_t n = -1;
+        const char* const b = val.data();
+        const char* const e = b + val.size();
+        const auto [ptr, ec] = std::from_chars(b, e, n);
+        if (val.empty() || ec != std::errc{} || ptr != e || n < 0) {
+            basalt::log::error("basalt", "--kv-resident needs a nonnegative integer, 'host', or 'auto' (got '%s')", val.c_str());
+            return 2;
+        }
+        o.kv_resident = n;
+        o.kv_host_vmm = false;
+        o.kv_host_vmm_auto = false;
+        break;
+    }
     case Flag::ple_io: o.ple_io = text; o.ple_io_given = true; break;
     case Flag::spec: o.spec = (int) v.number; o.spec_given = true; break;
     case Flag::spec_oracle: o.spec_oracle = text; break;
@@ -395,6 +385,13 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
     // over the KV pool, any other its solo session; a model of one slot has no slot flags
     if (adapter != nullptr && adapter->max_slots() > 1)
         o.batch = resolve_batch_slots(o.max_running, o.serve, adapter->pooled_slots(o));
+    if (adapter != nullptr && o.kv_host_vmm &&
+        (o.kv_host_vmm_auto ? !adapter->kv_resident_auto() : !adapter->kv_resident_host())) {
+        const char* mode = o.kv_host_vmm_auto ? "auto" : "host";
+        basalt::log::error("basalt", "%s", basalt::core::refuse_settings(
+            std::string("--kv-resident ") + mode + " is not supported by " + adapter->arch()).c_str());
+        return 2;
+    }
     if (adapter != nullptr)
         if (const std::optional<int> code = adapter->finish_flags(o)) return code;
     if (adapter != nullptr && o.batch > adapter->max_slots()) {

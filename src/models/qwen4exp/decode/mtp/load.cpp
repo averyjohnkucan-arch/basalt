@@ -2,8 +2,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/vmm.hpp"
 #include "common.hpp"
-#include <fstream>
-#include <sstream>
+#include "basalt/models/qwen4exp/decode/mtp_scratch.hpp"
 
 #include <numeric>
 
@@ -41,36 +40,6 @@ bool mapped(size_t bytes, void** h, void** d) {
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
 
-bool read_qwen_vocab(const std::string& path, std::vector<int32_t>& ids, std::string& err) {
-    std::ifstream input(path);
-    std::string line;
-    if (!std::getline(input, line) || line.find("n_vocab=248320") == std::string::npos) {
-        err = "mtp: cannot identify the published Qwen4 vocabulary in " + path;
-        return false;
-    }
-    std::vector<bool> seen(248320);
-    while (std::getline(input, line)) {
-        if (line.empty() || line.front() == '#') continue;
-        std::istringstream row(line);
-        int32_t token = 0;
-        while (row >> token) {
-            if (token < 0 || token >= (int32_t) seen.size() || seen[token]) {
-                err = "mtp: duplicate or out-of-range token in " + path;
-                return false;
-            }
-            seen[token] = true;
-            ids.push_back(token);
-        }
-        if (!row.eof()) { err = "mtp: invalid token id in " + path; return false; }
-    }
-    if (!input.eof() || ids.size() != 106056) {
-        err = "mtp: incomplete published Qwen4 draft vocabulary in " + path;
-        return false;
-    }
-    basalt::log::info("basalt mtp", "published text vocabulary: %zu original token ids", ids.size());
-    return true;
-}
-
 }  // namespace
 
 int64_t MtpDrafter::state_ring(const ModelGeometry& g, int64_t max_cells, int max_t, int64_t window, int stores) {
@@ -104,8 +73,9 @@ uint64_t MtpDrafter::carve_buffers(uint8_t* base, const ModelGeometry& g, uint64
         mixed_ = b.take<float>(T * N); inj_ = b.take<float>(T * HC); inj2_ = b.take<float>(T * HC);
         lo_ = b.take<float>(T * (uint64_t) g.hc_lr); rs_ = b.take<float>(T * HC); bo_ = b.take<float>(T * N);
         xn_ = b.take<float>(T * HC * N);
-        xq_ = b.take<uint8_t>(basalt::kernels::native_q8_1_bytes((int) (NH * HD), T));
-        xq2_ = b.take<uint8_t>(basalt::kernels::native_q8_1_bytes((int) (NH * HD), T));
+        const auto xq_bytes = draft_q8_bytes((int) N, (int) (NH * HD), (int) HC, (int) T);
+        xq_ = b.take<uint8_t>(xq_bytes);
+        xq2_ = b.take<uint8_t>(xq_bytes);
         xqr_ = b.take<uint8_t>(basalt::kernels::native_q8_1_bytes((int) N, 1));
         qfull_ = b.take<float>(T * NH * 2 * HD); qcur_ = b.take<float>(T * NH * HD);
         kcur_ = b.take<float>(T * NKV * HD); vcur_ = b.take<float>(T * NKV * HD);
@@ -168,18 +138,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     ss_ = &ss;
     if (ple_ss_ == nullptr) ple_ss_ = &ss;
     max_t_ = max_t;
-    draft_ids_.clear();
-    explicit_draft_vocab_ = bool(files.draft_vocab.held);
-    external_qwen_vocab_ = files.draft_vocab.empty() && !files.vocab_text.empty();
-    if (!files.draft_vocab.empty()) {
-        std::vector<uint8_t> raw;
-        if (!read_file(files.draft_vocab, raw) || raw.empty() || raw.size() % sizeof(int32_t) != 0) {
-            err = "mtp: the embedded draft vocabulary is unreadable";
-            return false;
-        }
-        draft_ids_.resize(raw.size() / sizeof(int32_t));
-        std::memcpy(draft_ids_.data(), raw.data(), raw.size());
-    } else if (external_qwen_vocab_ && !read_qwen_vocab(files.vocab_text, draft_ids_, err)) return false;
+    draft_vocab_ = files.draft_vocab;
     // the working width: a draft carries a whole verify window's rows, so max_t is the window's own width, bounded by
     // kVerifySegMaxT; the chain past the window stays within kMtpChainMax (draft.cpp's max_steps)
     if (max_t < 1 || max_t > basalt::kernels::kVerifySegMaxT) { err = "mtp: max_t out of range"; return false; }

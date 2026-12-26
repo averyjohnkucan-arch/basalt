@@ -201,7 +201,6 @@ void layer_set_shared_early(bool enabled);
 /// shorter than the sequence would have `rope_neox_apply` read past it, which is a wrong rotation rather than a
 /// fault.
 struct QsaState {
-    void* hybrid_host = nullptr;     ///< Owned mapped K8V4 arrays when pooled index keys stay on CUDA.
     uint16_t* k_pool = nullptr;      ///< [page][kv_head][page_size][head_dim] fp16 (null in INT8 mode)
     uint16_t* v_pool = nullptr;
     /// INT8 KV (qsa_set_kv_int8). Codes [page][kv_head][page_size][head_dim], one FP16 scale per 64.
@@ -253,6 +252,7 @@ struct QsaState {
     float* idx_dead = nullptr;       ///< (idx_dim,): the spare slot's key, CONSTANT for the sequence
     float* idx_pooled = nullptr;     ///< (max_cells/idx_block + 2) rows of idx_dim, `idx_pooled_stride` floats apart
     int64_t idx_pooled_stride = 0;   ///< idx_dim: the state's own rows; layers x idx_dim: a session's layers interleaved
+    KvArena* idx_pooled_arena = nullptr;   ///< elastic arena backing `idx_pooled` (non-owning: `kv_group` or `kv_arena`), or null
     int32_t* idx_block_pos = nullptr;
 
     float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64
@@ -293,17 +293,9 @@ inline int qsa_kv_mode_code(const QsaState& st) {
 /// The RoPE cos/sin table (max_cells x n_rot/2 x 2 floats) is identical in every QSA layer.  `with_rope = false` sizes a
 /// state that borrows it; `share_rope` points `st` at another state's table instead of building a copy (the session
 /// builds it once, in the first QSA layer).
-uint64_t qsa_cache_payload_bytes(const ModelGeometry& g, const QsaState& st);
-struct QsaHostParts {
-    bool keys = false, scales = false, values = false;
-};
-/// The original K8 codes, FP16 scales and Q4 values have independently addressed arrays.
-uint64_t qsa_hybrid_host_bytes(const ModelGeometry& g, int64_t cells, QsaHostParts parts);
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true,
-                         int64_t ring_cells = 0, QsaHostParts parts = {});
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, int64_t ring_cells = 0);
 /// The same with the elastic KV on (`elastic_kv`, where the state's layout allows it) or off, whatever is set now.
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells, bool elastic_kv,
-                         QsaHostParts parts = {});
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells, bool elastic_kv);
 /// The page-locked host memory such a state takes, in the format set now: every cell's K/V when the state streams it or
 /// keeps a ring, else 0.
 uint64_t qsa_state_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_t ring_cells = 0);
@@ -395,7 +387,7 @@ inline int qsa_kv_format(const QsaState& st) {
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
                         const QsaState* share_rope = nullptr, int64_t ring_cells = 0,
-                        basalt::kernels::KvDiskBacking* kv_disk = nullptr, int kv_disk_layer = -1, QsaHostParts parts = {});
+                        basalt::kernels::KvDiskBacking* kv_disk = nullptr, int kv_disk_layer = -1);
 /// KV streaming: the pools a reader sees (the VRAM slots) and, when streamed, make the selection's blocks resident.
 basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,

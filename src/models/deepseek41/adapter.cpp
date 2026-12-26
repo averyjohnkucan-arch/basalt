@@ -85,8 +85,8 @@ public:
 
 
     bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs&, program::CommonOptions& o, int&) const override {
-        if (row.id == model::Flag::deepseek_engram_gguf) {
-            o.external_engram_gguf = value.text;
+        if (row.id == model::Flag::ple_row_cache) {
+            o.engram_cache_rows = value.number;
             return true;
         }
         if (row.id != model::Flag::draft_experts) return false;
@@ -104,6 +104,10 @@ public:
         (void) ctxp::cache_format(o.kv, fmt);   // the list took the name
         if (o.ple_io != "direct" && o.ple_io != "ram") {
             basalt::log::error("basalt deepseek41", "--ple-io %s: direct (the default) or ram", o.ple_io.c_str());
+            return 2;
+        }
+        if (o.engram_cache_rows < 0 || o.engram_cache_rows > UINT32_MAX) {
+            basalt::log::error("basalt deepseek41", "--ple-row-cache must fit an unsigned 32-bit row count");
             return 2;
         }
         if (o.draft_experts < 0 || o.draft_experts > 128 || o.draft_experts % 32 != 0) {

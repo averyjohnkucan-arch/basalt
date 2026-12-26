@@ -74,12 +74,6 @@ inline std::string geometry_from_meta(const Meta& g, core::ModelGeometry& out) {
             refused += std::string(refused.empty() ? "" : "; ") + f.key + " = " + std::to_string(*f.into) +
                        ", the kernels are built for " + std::to_string(f.builtin);
     }
-    // Producer GGUFs include the independent draft block in block_count. Some Basalt packs
-    // already report the trunk, which is a whole number of attention intervals.
-    if (const auto* n = g.get("qwen4exp.nextn_predict_layers");
-        n && n->u > 0 && (int64_t)n->u < out.n_layers && out.qsa_interval > 0 &&
-        out.n_layers % out.qsa_interval && (out.n_layers - (int64_t)n->u) % out.qsa_interval == 0)
-        out.n_layers -= (int64_t)n->u;
     // a dense model: no expert_count (llama.cpp writes none), its feed-forward width in feed_forward_length
     if (!g.get("qwen4exp.expert_count")) out.n_expert = 0;
     if (out.n_expert == 0) {

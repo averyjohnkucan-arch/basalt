@@ -21,11 +21,6 @@ public:
     int slot() const { return b_; }
 
     basalt::model::Result decode_window(const basalt::model::DecodeRequest& r) override;
-    bool dedicated_decode_vector(const basalt::model::ModelDesc& desc, const std::string& path) const override {
-        return (desc.n_layers == 48 && desc.n_embd == 2560 && path.ends_with("/flash-next-decode-direction.gguf")) ||
-               (desc.n_layers == 40 && desc.n_embd == 2048 && path.ends_with("/qwen4-35b-decode-direction.gguf"));
-    }
-    bool writer_edit_default() const override { return basalt::kernels::cvec().mode != 2; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override;
     void end_prompt() override;
     void admissions_follow(bool more) override { e_.keep_own_ = more; }
@@ -40,6 +35,7 @@ public:
         return 2 * (int64_t) (w > 0 ? w : kBetweenRows);
     }
     int64_t prompt_checkpoint_rows() const override;
+    bool shares_prompt_prefixes() const override;
     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
     int prefill_mixed_chunk_rows() const override { return (int) std::max<int64_t>(e_.o.prefill_chunk, 0); }
     basalt::model::Result prepare() override;
@@ -75,14 +71,9 @@ public:
     basalt::model::Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     basalt::model::Result set_logit_bias(const float* bias) override;
     basalt::core::DecodeHostTiming::AdaptStats decode_adapt_stats() const override;
-    basalt::model::Result set_control_vector(bool on) override { basalt::kernels::cvec_set_enabled(on); return {}; }
-    bool disk_identity_extra(std::string& out) const override {
-        if (e_.o.control_vector.files.empty()) return true;
-        const auto& cv = basalt::kernels::cvec();
-        if (!cv.loaded() || cv.identity.empty()) return false;
-        out = "cvec " + cv.identity;
-        return true;
-    }
+    uint64_t adapter_id(const std::string& name, bool& known) const override;
+    bool adapter_decode_only(uint64_t id) const override;
+    void set_adapter(uint64_t id) override;
     bool window_parts(basalt::core::WindowParts& p) const override { return e_.window_parts(p); }
     bool slot_logit_bias() const override { return true; }
     bool split_pipeline_overlap_check() const override;

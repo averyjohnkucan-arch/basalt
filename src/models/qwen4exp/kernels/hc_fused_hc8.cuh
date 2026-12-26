@@ -129,15 +129,12 @@ __global__ void hc8_dequant_bf16_kernel(const int8_t* q, const uint16_t* s, int 
 }  // namespace
 #ifndef HC_FUSED_READ
 
-static bool prepacked_hc8 = true;
-void hc8_set_prepacked(bool enabled) { prepacked_hc8 = enabled; }
-bool hc8_enabled() { return prepacked_hc8; }
+bool hc8_enabled() { return true; }
 
-bool hc8_only() { return prepacked_hc8; }
+bool hc8_only() { return true; }
 
 void hc8_prepare(const uint16_t* w, int rows, int cols) {
-    if (!prepacked_hc8) return;
-    if (!prepacked_hc8 || w == nullptr || rows <= 0 || cols <= 0 || cols % G8 != 0) return;
+    if (w == nullptr || rows <= 0 || cols <= 0 || cols % G8 != 0) return;
     std::lock_guard<std::mutex> lk(g_hc8_mu);
     if (g_hc8.count(w)) return;
     int dev = 0;

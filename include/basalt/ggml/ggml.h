@@ -94,7 +94,6 @@ const struct ggml_type_traits_cpu* ggml_get_type_traits_cpu(enum ggml_type type)
 // Each instruction set's table, whatever this CPU has (parity tests compare them).
 const struct ggml_type_traits_cpu* ggml_get_type_traits_cpu_avx2(enum ggml_type type);
 const struct ggml_type_traits_cpu* ggml_get_type_traits_cpu_avx512(enum ggml_type type);
-const struct ggml_type_traits_cpu* ggml_get_type_traits_cpu_avxvnniint8(enum ggml_type type);
 // The Arm64 build's table (ggml_cpu_dots_neon.c); the two above exist on x86-64 only, this one on Arm64 only.
 const struct ggml_type_traits_cpu* ggml_get_type_traits_cpu_neon(enum ggml_type type);
 

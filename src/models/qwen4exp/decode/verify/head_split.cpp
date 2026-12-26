@@ -4,7 +4,6 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/kernels/cvec.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/models/qwen4exp/decode/head_split.hpp"
 #include "basalt/kernels/native_mmvq.hpp"

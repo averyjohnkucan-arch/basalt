@@ -1,4 +1,3 @@
-#include "basalt/models/qwen4exp/kernels/gguf_operands.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/card_link.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -63,8 +62,7 @@ int weights(Context& context) {
     uint64_t df_bytes = 0;
     if (planned && !o.dflash2.empty() && o.spec >= 2) {
         basalt::core::Dflash2Config dc;
-        const auto& metadata = srcs.external_draft_meta ? *srcs.external_draft_meta : context.model_file->meta();
-        if (!basalt::core::Dflash2Config::from_meta(metadata, g, srcs.dflash2.bytes, dc, err)) {
+        if (!basalt::core::Dflash2Config::from_meta(context.model_file->meta(), g, srcs.dflash2.bytes, dc, err)) {
             basalt::log::error("basalt generate", "%s", err.c_str());
             return 1;
         }
@@ -127,22 +125,6 @@ int weights(Context& context) {
     if (!wt.load(pack_files, arena, pool_bytes, err, skip.empty() ? nullptr : &skip, true, context.reads)) {
         return fatal_start_error(err);
     }
-    if (!srcs.expert_planes.empty()) {
-        for (const auto& [name, w] : wt.all()) {
-            const int kind = (int) w.kind;
-            if (kind != kernels::kGgufQ8Operand && kind != kernels::kGgufRouterOperand) continue;
-            int layer = -1;
-            std::string role = name;
-            if (name.starts_with("blk.")) {
-                layer = std::stoi(name.substr(4));
-                role = name.substr(name.find('.', 4) + 1);
-            }
-            const void* compute = nullptr;
-            if (!kernels::gguf_operand(layer, role, kind, w.data, w.elements, compute, err) ||
-                !wt.bind_compute_operand(name, compute))
-                return fatal_start_error(err);
-        }
-    }
     // the 2048-wide shape's hyper-connection down and up matrices: the pack's FP8 copies, their only form
     if (basalt::core::hc_fp8_loaded() && !basalt::core::hc_fp8_place(wt, 0, i8_hi, nullptr, *context.reads, err))
         return fatal_start_error(err);
@@ -150,6 +132,9 @@ int weights(Context& context) {
     if (!basalt::core::check_all(wt, g, err)) {
         return fatal_start_error(o.model + ": " + err);
     }
+    basalt::log::info("basalt generate", "%llu MiB of weights from %s laid out in %.1f s (%zu tensors "
+                         "skipped: served from the source tensors)",
+                 (unsigned long long) (pool_bytes >> 20), o.model.c_str(), load_s(), skip.size());
     if (!hc8_names.empty()) {
         // the matrices held only as 8-bit copies are registered from the model file's table
         for (const std::string& n : hc8_names) {
@@ -342,21 +327,15 @@ int weights(Context& context) {
             basalt::kernels::mrope_table_set(context.tp->mrope);
         }
     }
-    // before session_init: every graph captured from here on has the vector's kernels where it applies
-    std::string cvec_summary = "0";
-    if (!o.control_vector.files.empty()) {
-        std::string ce;
-        if (!basalt::model::load_control_vectors(o.control_vector, g.n_layers, g.n_embd, g.hc,
-                                                "qwen4exp", /*strict=*/false, cvec_summary, ce)) {
-            basalt::log::error("basalt generate", "control vector: %s", ce.c_str());
-            return 2;
+    if (context.adapters != nullptr) {   // a layer split's cards take their layers' experts once the cut is known (sessions)
+        bool ok = *context.multi_gpu ? context.adapters->upload(err) : context.adapters->upload_experts(0, g.n_layers, err) && context.adapters->upload(err);
+        for (const int d : o.peer_devices) {
+            const basalt::core::OnDevice on(d);
+            ok = ok && context.adapters->upload_experts(0, g.n_layers, err);
         }
-        if (tp_on) {
-            const basalt::core::OnDevice on1(context.tp->dev);
-            if (!basalt::kernels::cvec_replicate(ce)) {
-                basalt::log::error("basalt generate", "TP=2 rank 1 control vector: %s", ce.c_str());
-                return 1;
-            }
+        if (!ok) {
+            basalt::log::error("basalt generate", "%s", err.c_str());
+            return 1;
         }
     }
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
@@ -400,7 +379,6 @@ int weights(Context& context) {
     context.wt = &wt;
     context.d_mrope = &d_mrope;
     context.mrope_host = &mrope_host;
-    context.cvec_summary = &cvec_summary;
     context.ss = &ss;
     context.sbuf = &sbuf;
     context.main_stream = &main_stream;
