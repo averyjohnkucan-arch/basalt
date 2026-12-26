@@ -58,6 +58,28 @@ def test_safetensors_by_layer(tmp_path):
     np.testing.assert_allclose(change(steps(tmp_path / "e.gguf"), "blk.1.attn_output"), -Q @ np.diag([1, 2]) @ Q.T)
 
 
+def test_safetensors_basis_strength(tmp_path):
+    parts = {
+        "basis.layer0": Q,
+        "basis.layer1": Q,
+        "strength.layer0.attn.wo_b": np.float32([1.5]),
+        "strength.layer1.attn.wo_b": np.float32([0.5, 2.0]),
+        "strength.layer1.ffn.shared_experts.w2": np.float32([0.75]),
+    }
+    head, body = {}, b""
+    for name, a in parts.items():
+        head[name] = {"dtype": "F32", "shape": list(a.shape), "data_offsets": [len(body), len(body) + a.nbytes]}
+        body += a.tobytes()
+    text = json.dumps(head).encode()
+    (tmp_path / "ou.safetensors").write_bytes(struct.pack("<Q", len(text)) + text + body)
+    deepseek = {"arch": "deepseek41", "gguf_kv": {"deepseek41.block_count": 2}}
+    assert edit_to_gguf.convert(tmp_path / "ou.safetensors", deepseek, tmp_path / "ou.gguf") == 3
+    got = steps(tmp_path / "ou.gguf")
+    np.testing.assert_allclose(change(got, "blk.0.attn_output_b"), -1.5 * Q @ Q.T)
+    np.testing.assert_allclose(change(got, "blk.1.attn_output_b"), -Q @ np.diag([0.5, 2.0]) @ Q.T)
+    np.testing.assert_allclose(change(got, "blk.1.ffn_down_shexp"), -0.75 * Q @ Q.T)
+
+
 def test_refusals(tmp_path):
     np.savez(tmp_path / "skew.npz", Q=Q + 1, blocks=[0], kinds=["ffn"], scales=np.float32([1]))
     with pytest.raises(SystemExit, match="not orthonormal"):
@@ -67,3 +89,12 @@ def test_refusals(tmp_path):
         edit_to_gguf.convert(tmp_path / "far.npz", MISTRAL, tmp_path / "e.gguf")
     with pytest.raises(SystemExit, match="takes no such edit"):
         edit_to_gguf.convert(tmp_path / "far.npz", {"arch": "ernie55"}, tmp_path / "e.gguf")
+    bad = {"basis.layer0": Q, "strength.layer0.unknown": np.float32([1.0])}
+    head, body = {}, b""
+    for name, a in bad.items():
+        head[name] = {"dtype": "F32", "shape": list(a.shape), "data_offsets": [len(body), len(body) + a.nbytes]}
+        body += a.tobytes()
+    text = json.dumps(head).encode()
+    (tmp_path / "bad.safetensors").write_bytes(struct.pack("<Q", len(text)) + text + body)
+    with pytest.raises(SystemExit, match="unsupported strength tensor"):
+        edit_to_gguf.convert(tmp_path / "bad.safetensors", {"arch": "deepseek41", "gguf_kv": {"deepseek41.block_count": 2}}, tmp_path / "bad.gguf")
